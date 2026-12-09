@@ -1,0 +1,12 @@
+{
+  "name": "appport-search",
+  "private": true,
+  "description": "AppPort Search: universal, evidence-backed discovery of information, agents, capabilities and services.",
+  "license": "Apache-2.0",
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "test": "npm test --workspaces"
+  },
+  "engines": { "node": ">=22" }
+}

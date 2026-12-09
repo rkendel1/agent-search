@@ -1,0 +1,816 @@
+import { createFeltDB, type AtomicTransactionScope } from "@feltdb/core";
+import {
+  digest,
+  identifierKey,
+  isStrong,
+  newId,
+  normalizeIdentifiers,
+  scopeKeyOf,
+  weakKey,
+} from "./identifiers.js";
+import {
+  NETWORKS,
+  RESOURCE_TYPES,
+  VERIFICATION_DIMENSIONS,
+  type IdentifierInput,
+  type IdentifierRecord,
+  type LifecycleEvent,
+  type ObservationInput,
+  type ObservationRecord,
+  type PublisherInput,
+  type PublisherRecord,
+  type RelationshipKind,
+  type RelationshipRecord,
+  type ResourceRecord,
+  type ResourceStatus,
+  type ResourceType,
+  type SourceRef,
+  type StatementRecord,
+  type VerificationInput,
+  type VerificationRecord,
+  type Viewer,
+} from "./model.js";
+import { summarizeEvidence, type EvidenceSummary } from "./evidence.js";
+
+type FeltDB = ReturnType<typeof createFeltDB>;
+type Tx = AtomicTransactionScope;
+type Stored<T> = T & { __version?: number };
+type Where = { field: string; eq?: unknown; in?: readonly unknown[]; lte?: unknown };
+
+export type LedgerErrorCode = "NOT_FOUND" | "INVALID_INPUT" | "CONFLICT" | "TOO_LARGE";
+
+export class LedgerError extends Error {
+  constructor(
+    readonly code: LedgerErrorCode,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+  }
+}
+
+const C = {
+  resources: "resources",
+  identifiers: "identifiers",
+  weak: "weak_identifiers",
+  observations: "observations",
+  statements: "statements",
+  relationships: "relationships",
+  verifications: "verifications",
+  events: "lifecycle_events",
+  publishers: "publishers",
+  candidates: "duplicate_candidates",
+} as const;
+
+/** Hard cap on records read for one resource view. Exceeding it is an error, never a silent truncation. */
+const MAX_READ = 10_000;
+const MAX_ATTEMPTS = 8;
+
+export interface LedgerOptions {
+  /** An open FeltDB instance. The ledger never closes an instance it was given. */
+  db?: FeltDB;
+  /** Otherwise: a directory for a durable local store, or "memory" for tests. */
+  path?: string | "memory";
+  namespace?: string;
+  now?: () => Date;
+}
+
+export interface DuplicateCandidate {
+  resourceId: string;
+  otherResourceId: string;
+  reason: { scheme: string; value: string };
+}
+
+export interface ObserveResult {
+  observationId: string;
+  outcome: ObservationRecord["outcome"];
+  resourceId?: string;
+  conflictCandidates?: string[];
+  /** True when an idempotency key matched an earlier observation and nothing was written. */
+  replayed: boolean;
+  duplicateCandidates: DuplicateCandidate[];
+  relationships: { kind: RelationshipKind; to: string; targetCreated: boolean }[];
+  unresolvedRelationships: { kind: RelationshipKind; candidates: string[] }[];
+}
+
+export interface Claim {
+  value: unknown;
+  basis: StatementRecord["basis"];
+  source: SourceRef;
+  sourceKey: string;
+  observedAt: string;
+  observationId: string;
+  /** The source's ownership of the resource was verified and is current. */
+  ownerVerified: boolean;
+}
+
+export interface ResourceView {
+  resource: ResourceRecord;
+  /** Present when the requested id was merged into this resource. */
+  resolvedFrom?: string;
+  identifiers: IdentifierInput[];
+  /** Current claims per predicate: the latest non-retracted statement from each source. */
+  claims: Record<string, Claim[]>;
+  /** One deterministic display value per predicate, chosen from `claims`. All claims remain available. */
+  display: Record<string, unknown>;
+  relationships: {
+    outgoing: Pick<RelationshipRecord, "kind" | "to" | "basis" | "sourceKey" | "observedAt" | "observationId">[];
+    incoming: Pick<RelationshipRecord, "kind" | "from" | "basis" | "sourceKey" | "observedAt" | "observationId">[];
+  };
+  evidence: EvidenceSummary;
+  /** Latest observedAt among observations of this resource, derived (not stored). Absent if only referenced. */
+  lastObservedAt?: string;
+  /** The point in time this view describes. */
+  asOf: string;
+}
+
+function strip<T>(record: Stored<T> | null | undefined): T | null {
+  if (!record) return null;
+  const { __version: _v, __versionToken: _t, ...rest } = record as Record<string, unknown>;
+  return rest as T;
+}
+
+function sourceKeyOf(source: SourceRef): string {
+  return `${source.kind}:${source.id}`;
+}
+
+function isPrecondition(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  return code === "PRECONDITION_FAILED" || code === "CONFLICT";
+}
+
+function assertIso(value: string, field: string): void {
+  if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
+    throw new LedgerError("INVALID_INPUT", `${field} must be an ISO-8601 timestamp`);
+  }
+}
+
+/**
+ * The authoritative resource ledger.
+ *
+ * Append-only for observations, statements, relationships, verifications and
+ * lifecycle events. Resources and identifiers change only through guarded,
+ * atomic transactions.
+ */
+export class ResourceLedger {
+  readonly db: FeltDB;
+  readonly #owned: boolean;
+  readonly #now: () => Date;
+
+  constructor(options: LedgerOptions = {}) {
+    this.#now = options.now ?? (() => new Date());
+    if (options.db) {
+      this.db = options.db;
+      this.#owned = false;
+    } else {
+      const namespace = options.namespace ?? "appport-search";
+      this.db =
+        options.path === "memory"
+          ? createFeltDB({ namespace, memory: true })
+          : createFeltDB({ namespace, path: options.path ?? "./.feltdb/appport-search" });
+      this.#owned = true;
+    }
+  }
+
+  async close(): Promise<void> {
+    const db = this.db as unknown as { close?: () => Promise<void> };
+    if (this.#owned) await db.close?.();
+  }
+
+  // ---------------------------------------------------------------- reads
+
+  async #get<T>(collection: string, id: string): Promise<Stored<T> | null> {
+    return (await this.db.collection(collection).get(id)) as Stored<T> | null;
+  }
+
+  async #queryAll<T>(collection: string, where: Where[], cap = MAX_READ): Promise<Stored<T>[]> {
+    const out: Stored<T>[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.db.query({ collection, where, limit: 1000, ...(cursor ? { cursor } : {}) } as never);
+      out.push(...(page.records as Stored<T>[]));
+      if (out.length > cap) {
+        throw new LedgerError("TOO_LARGE", `more than ${cap} ${collection} records matched; refine the read`);
+      }
+      if (page.exhausted || !page.nextCursor) return out;
+      cursor = page.nextCursor;
+    }
+  }
+
+  #scopeKeys(viewer: Viewer): string[] {
+    const keys = viewer.scopes.map(scopeKeyOf);
+    if (keys.length === 0) throw new LedgerError("INVALID_INPUT", "viewer has no scopes");
+    return keys;
+  }
+
+  /** Read a resource the viewer may see, following merges. Invisible and absent are indistinguishable. */
+  async #visibleResource(resourceId: string, viewer: Viewer): Promise<{ resource: Stored<ResourceRecord>; resolvedFrom?: string }> {
+    const scopes = new Set(this.#scopeKeys(viewer));
+    let current = await this.#get<ResourceRecord>(C.resources, resourceId);
+    let hops = 0;
+    while (current && current.status === "merged" && current.mergedInto) {
+      if (++hops > 32) throw new LedgerError("CONFLICT", "merge chain too long");
+      current = await this.#get<ResourceRecord>(C.resources, current.mergedInto);
+    }
+    if (!current || !scopes.has(current.scopeKey)) throw new LedgerError("NOT_FOUND", "resource not found");
+    return current.id === resourceId ? { resource: current } : { resource: current, resolvedFrom: resourceId };
+  }
+
+  /** Follow merges without a viewer: internal use only, after scope has been established. */
+  async #canonical(resourceId: string): Promise<string> {
+    let id = resourceId;
+    for (let hops = 0; hops < 32; hops++) {
+      const r = await this.#get<ResourceRecord>(C.resources, id);
+      if (!r || r.status !== "merged" || !r.mergedInto) return id;
+      id = r.mergedInto;
+    }
+    throw new LedgerError("CONFLICT", "merge chain too long");
+  }
+
+  async findByIdentifier(viewer: Viewer, type: ResourceType, identifier: IdentifierInput): Promise<string | null> {
+    const [normalized] = normalizeIdentifiers([identifier]);
+    if (!normalized || !isStrong(normalized.scheme)) {
+      throw new LedgerError("INVALID_INPUT", "lookup requires a strong identifier");
+    }
+    for (const scopeKey of this.#scopeKeys(viewer)) {
+      const rec = await this.#get<IdentifierRecord>(C.identifiers, identifierKey(scopeKey, type, normalized));
+      if (rec) return this.#canonical(rec.resourceId);
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- publishers
+
+  async createPublisher(input: PublisherInput): Promise<PublisherRecord> {
+    if (!input.name?.trim()) throw new LedgerError("INVALID_INPUT", "publisher name is required");
+    const record: PublisherRecord = {
+      ...input,
+      id: newId("pub", this.#now()),
+      scopeKey: scopeKeyOf(input.visibility),
+      status: "active",
+      createdAt: this.#now().toISOString(),
+    };
+    await this.db.collection(C.publishers).insert(record, record.id, { requireAbsent: true });
+    return record;
+  }
+
+  async getPublisher(id: string, viewer: Viewer): Promise<PublisherRecord> {
+    const rec = strip(await this.#get<PublisherRecord>(C.publishers, id));
+    if (!rec || !this.#scopeKeys(viewer).includes(rec.scopeKey)) throw new LedgerError("NOT_FOUND", "publisher not found");
+    return rec;
+  }
+
+  // ---------------------------------------------------------------- observations
+
+  #validate(input: ObservationInput): void {
+    if (!RESOURCE_TYPES.includes(input.resourceType)) throw new LedgerError("INVALID_INPUT", "unknown resourceType");
+    if (!NETWORKS.includes(input.network)) throw new LedgerError("INVALID_INPUT", "unknown network");
+    if (!["declared", "extracted", "observed"].includes(input.basis)) throw new LedgerError("INVALID_INPUT", "unknown basis");
+    if (!input.source?.kind || !input.source.id || !input.source.adapter || !input.source.adapterVersion) {
+      throw new LedgerError("INVALID_INPUT", "source.kind, id, adapter and adapterVersion are required");
+    }
+    assertIso(input.observedAt, "observedAt");
+    if (input.retrievedAt) assertIso(input.retrievedAt, "retrievedAt");
+    for (const s of input.statements ?? []) {
+      if (!s.predicate || typeof s.predicate !== "string") throw new LedgerError("INVALID_INPUT", "statement predicate is required");
+    }
+  }
+
+  /**
+   * Record an observation and resolve it to a resource.
+   *
+   * 0 strong identifier matches -> a new resource; 1 -> attach; more than 1 ->
+   * identity conflict: the observation is kept, nothing is attached, the
+   * candidates are reported. Weak identifiers only produce duplicate candidates.
+   */
+  async observe(input: ObservationInput): Promise<ObserveResult> {
+    this.#validate(input);
+    let identifiers: IdentifierInput[];
+    try {
+      identifiers = normalizeIdentifiers(input.identifiers ?? []);
+    } catch (error) {
+      throw new LedgerError("INVALID_INPUT", (error as Error).message);
+    }
+    if (!identifiers.some((i) => isStrong(i.scheme))) {
+      throw new LedgerError("INVALID_INPUT", "an observation needs at least one strong identifier");
+    }
+    const sourceKey = sourceKeyOf(input.source);
+    const observationId = input.idempotencyKey
+      ? `obs_${digest([sourceKey, input.idempotencyKey])}`
+      : newId("obs", this.#now());
+
+    for (let attempt = 1; ; attempt++) {
+      if (input.idempotencyKey) {
+        const prior = strip(await this.#get<ObservationRecord>(C.observations, observationId));
+        if (prior) return this.#replay(prior);
+      }
+      try {
+        return await this.#observeOnce(input, identifiers, sourceKey, observationId);
+      } catch (error) {
+        // A concurrent writer claimed an identifier or changed a record we read: resolve again.
+        if (isPrecondition(error) && attempt < MAX_ATTEMPTS) {
+          await new Promise((r) => setTimeout(r, Math.random() * 5 * attempt));
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  #replay(prior: ObservationRecord): ObserveResult {
+    return {
+      observationId: prior.id,
+      outcome: prior.outcome,
+      ...(prior.resourceId ? { resourceId: prior.resourceId } : {}),
+      ...(prior.conflictCandidates ? { conflictCandidates: prior.conflictCandidates } : {}),
+      replayed: true,
+      duplicateCandidates: [],
+      relationships: [],
+      unresolvedRelationships: [],
+    };
+  }
+
+  /**
+   * Resolve strong identifiers to existing resources. Returns the identifier records
+   * read (to fence the transaction on) and the keys that are still unclaimed.
+   */
+  async #resolve(scopeKey: string, type: ResourceType, identifiers: IdentifierInput[]) {
+    const read: Stored<IdentifierRecord>[] = [];
+    const unclaimed: { key: string; identifier: IdentifierInput }[] = [];
+    const resources = new Set<string>();
+    for (const identifier of identifiers.filter((i) => isStrong(i.scheme))) {
+      const key = identifierKey(scopeKey, type, identifier);
+      const rec = await this.#get<IdentifierRecord>(C.identifiers, key);
+      if (rec) {
+        read.push(rec);
+        resources.add(await this.#canonical(rec.resourceId));
+      } else {
+        unclaimed.push({ key, identifier });
+      }
+    }
+    return { read, unclaimed, resources: [...resources].sort() };
+  }
+
+  async #observeOnce(
+    input: ObservationInput,
+    identifiers: IdentifierInput[],
+    sourceKey: string,
+    observationId: string,
+  ): Promise<ObserveResult> {
+    const now = this.#now().toISOString();
+    const scopeKey = scopeKeyOf(input.visibility);
+    const type = input.resourceType;
+    const main = await this.#resolve(scopeKey, type, identifiers);
+
+    const writes: ((tx: Tx) => void)[] = [];
+    const fence = (records: Stored<{ id: string }>[], collection: string) => {
+      for (const r of records) {
+        if (typeof r.__version === "number") {
+          writes.push((tx) => tx.require({ collection, id: r.id, ifVersion: r.__version } as never));
+        }
+      }
+    };
+    fence(main.read, C.identifiers);
+
+    const result: ObserveResult = {
+      observationId,
+      outcome: "created",
+      replayed: false,
+      duplicateCandidates: [],
+      relationships: [],
+      unresolvedRelationships: [],
+    };
+
+    const observation: ObservationRecord = {
+      id: observationId,
+      outcome: "created",
+      source: input.source,
+      sourceKey,
+      network: input.network,
+      visibility: input.visibility,
+      scopeKey,
+      resourceType: type,
+      identifiers,
+      basis: input.basis,
+      observedAt: input.observedAt,
+      retrievedAt: input.retrievedAt ?? input.observedAt,
+      recordedAt: now,
+      ...(input.content ? { content: input.content } : {}),
+      ...(input.rights ? { rights: input.rights } : {}),
+      statements: input.statements ?? [],
+      retracts: input.retracts ?? [],
+      relationships: input.relationships ?? [],
+    };
+
+    if (main.resources.length > 1) {
+      observation.outcome = "conflict";
+      observation.conflictCandidates = main.resources;
+      await this.db.transaction(async (tx) => {
+        for (const w of writes) w(tx);
+        tx.collection(C.observations).set(observationId, observation, { requireAbsent: true });
+      });
+      return { ...result, outcome: "conflict", conflictCandidates: main.resources };
+    }
+
+    // Claims staged in this transaction, so relationship targets can reuse them.
+    const staged = new Map<string, string>();
+    const stageResource = (resourceType: ResourceType): string => {
+      const id = newId("res", this.#now());
+      const resource: ResourceRecord = {
+        id,
+        type: resourceType,
+        status: "active",
+        visibility: input.visibility,
+        scopeKey,
+        network: input.network,
+        aliases: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      writes.push((tx) => tx.collection(C.resources).set(id, resource, { requireAbsent: true } as never));
+      writes.push((tx) =>
+        tx.collection(C.events).set(newId("evt", this.#now()), this.#event(id, "created", undefined, "active", sourceKey, now, scopeKey), {
+          requireAbsent: true,
+        } as never),
+      );
+      return id;
+    };
+    const stageClaims = (resourceId: string, resourceType: ResourceType, unclaimed: { key: string; identifier: IdentifierInput }[]) => {
+      for (const { key, identifier } of unclaimed) {
+        if (staged.has(key)) continue;
+        staged.set(key, resourceId);
+        const rec: IdentifierRecord = {
+          id: key,
+          resourceId,
+          resourceType,
+          scheme: identifier.scheme,
+          value: identifier.value,
+          strength: "strong",
+          scopeKey,
+          observationId,
+          createdAt: now,
+        };
+        writes.push((tx) => tx.collection(C.identifiers).set(key, rec, { requireAbsent: true } as never));
+      }
+    };
+
+    let resourceId: string;
+    if (main.resources.length === 0) {
+      resourceId = stageResource(type);
+      observation.outcome = "created";
+    } else {
+      resourceId = main.resources[0]!;
+      observation.outcome = "attached";
+      // Attaching does not write the resource record: observations are the history, and
+      // concurrent attaches must not contend on one row. The identifier fence above
+      // still refuses the commit if a merge re-pointed an identifier meanwhile.
+    }
+    stageClaims(resourceId, type, main.unclaimed);
+    observation.resourceId = resourceId;
+
+    // Statements and retractions.
+    (input.statements ?? []).forEach((s, i) => {
+      const rec: StatementRecord = {
+        id: `stm_${digest([observationId, "s", String(i)])}`,
+        resourceId,
+        observationId,
+        predicate: s.predicate,
+        value: s.value ?? null,
+        retracted: false,
+        basis: input.basis,
+        source: input.source,
+        sourceKey,
+        observedAt: input.observedAt,
+        scopeKey,
+      };
+      writes.push((tx) => tx.collection(C.statements).set(rec.id, rec, { requireAbsent: true } as never));
+    });
+    (input.retracts ?? []).forEach((predicate, i) => {
+      const rec: StatementRecord = {
+        id: `stm_${digest([observationId, "r", String(i)])}`,
+        resourceId,
+        observationId,
+        predicate,
+        value: null,
+        retracted: true,
+        basis: input.basis,
+        source: input.source,
+        sourceKey,
+        observedAt: input.observedAt,
+        scopeKey,
+      };
+      writes.push((tx) => tx.collection(C.statements).set(rec.id, rec, { requireAbsent: true } as never));
+    });
+
+    // Weak identifiers: recorded for duplicate detection; never establish identity.
+    for (const identifier of identifiers.filter((i) => !isStrong(i.scheme))) {
+      const wk = weakKey(scopeKey, type, identifier);
+      const others = await this.#queryAll<{ resourceId: string }>(C.weak, [
+        { field: "key", eq: wk },
+        { field: "scopeKey", eq: scopeKey },
+      ]);
+      for (const other of others) {
+        const otherId = await this.#canonical(other.resourceId);
+        if (otherId === resourceId) continue;
+        const pair = [resourceId, otherId].sort();
+        const candidate: DuplicateCandidate & { id: string; scopeKey: string; observationId: string; at: string } = {
+          id: `dup_${digest([pair[0]!, pair[1]!, identifier.scheme, identifier.value])}`,
+          resourceId,
+          otherResourceId: otherId,
+          reason: identifier,
+          scopeKey,
+          observationId,
+          at: now,
+        };
+        result.duplicateCandidates.push({ resourceId, otherResourceId: otherId, reason: identifier });
+        writes.push((tx) => tx.collection(C.candidates).set(candidate.id, candidate));
+      }
+      const weakRec = { id: `wkr_${digest([wk, resourceId])}`, key: wk, resourceId, scheme: identifier.scheme, value: identifier.value, scopeKey };
+      writes.push((tx) => tx.collection(C.weak).set(weakRec.id, weakRec));
+    }
+
+    // Relationships: targets are resolved by identity in the same scope, or created.
+    for (const [i, rel] of (input.relationships ?? []).entries()) {
+      let targetIds: IdentifierInput[];
+      try {
+        targetIds = normalizeIdentifiers(rel.target.identifiers);
+      } catch (error) {
+        throw new LedgerError("INVALID_INPUT", `relationship ${i}: ${(error as Error).message}`);
+      }
+      if (!RESOURCE_TYPES.includes(rel.target.type) || !targetIds.some((t) => isStrong(t.scheme))) {
+        throw new LedgerError("INVALID_INPUT", `relationship ${i}: target needs a known type and a strong identifier`);
+      }
+      const target = await this.#resolve(scopeKey, rel.target.type, targetIds);
+      fence(target.read, C.identifiers);
+      const stagedTargets = new Set(target.unclaimed.map((u) => staged.get(u.key)).filter((x): x is string => !!x));
+      const candidates = [...new Set([...target.resources, ...stagedTargets])].sort();
+      let toId: string;
+      let targetCreated = false;
+      if (candidates.length > 1) {
+        result.unresolvedRelationships.push({ kind: rel.kind, candidates });
+        continue;
+      } else if (candidates.length === 1) {
+        toId = candidates[0]!;
+      } else {
+        toId = stageResource(rel.target.type);
+        targetCreated = true;
+      }
+      stageClaims(toId, rel.target.type, target.unclaimed);
+      const rec: RelationshipRecord = {
+        id: `rel_${digest([observationId, String(i)])}`,
+        from: resourceId,
+        to: toId,
+        kind: rel.kind,
+        observationId,
+        basis: input.basis,
+        sourceKey,
+        observedAt: input.observedAt,
+        scopeKey,
+      };
+      writes.push((tx) => tx.collection(C.relationships).set(rec.id, rec, { requireAbsent: true } as never));
+      result.relationships.push({ kind: rel.kind, to: toId, targetCreated });
+    }
+
+    writes.push((tx) => tx.collection(C.observations).set(observationId, observation, { requireAbsent: true } as never));
+
+    await this.db.transaction(async (tx) => {
+      for (const w of writes) w(tx);
+    });
+
+    return { ...result, outcome: observation.outcome, resourceId };
+  }
+
+  #event(
+    resourceId: string,
+    kind: LifecycleEvent["kind"],
+    from: ResourceStatus | undefined,
+    to: ResourceStatus,
+    actor: string,
+    at: string,
+    scopeKey: string,
+    extra: Partial<LifecycleEvent> = {},
+  ): LifecycleEvent {
+    return { id: newId("evt", this.#now()), resourceId, kind, ...(from ? { from } : {}), to, actor, at, scopeKey, ...extra };
+  }
+
+  // ---------------------------------------------------------------- verification
+
+  /** Append a verification record. Never replaces earlier records. */
+  async recordVerification(input: VerificationInput, viewer: Viewer): Promise<VerificationRecord> {
+    if (!VERIFICATION_DIMENSIONS.includes(input.dimension)) throw new LedgerError("INVALID_INPUT", "unknown dimension");
+    if (!["verified", "failed", "unverifiable"].includes(input.outcome)) throw new LedgerError("INVALID_INPUT", "unknown outcome");
+    if (!input.method || !input.evidence?.kind) throw new LedgerError("INVALID_INPUT", "method and evidence.kind are required");
+    assertIso(input.checkedAt, "checkedAt");
+    if (input.expiresAt) assertIso(input.expiresAt, "expiresAt");
+    const { resource } = await this.#visibleResource(input.resourceId, viewer);
+    const record: VerificationRecord = {
+      ...input,
+      resourceId: resource.id,
+      id: newId("ver", this.#now()),
+      scopeKey: resource.scopeKey,
+      recordedAt: this.#now().toISOString(),
+    };
+    await this.db.collection(C.verifications).insert(record, record.id, { requireAbsent: true });
+    return record;
+  }
+
+  // ---------------------------------------------------------------- lifecycle
+
+  async #transition(
+    resourceId: string,
+    viewer: Viewer,
+    to: ResourceStatus,
+    kind: LifecycleEvent["kind"],
+    allowedFrom: ResourceStatus[],
+    actor: string,
+    reason?: string,
+  ): Promise<ResourceRecord> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    if (!allowedFrom.includes(resource.status)) {
+      throw new LedgerError("CONFLICT", `cannot move a ${resource.status} resource to ${to}`);
+    }
+    const now = this.#now().toISOString();
+    const next: ResourceRecord = { ...strip(resource)!, status: to, updatedAt: now };
+    const event = this.#event(resource.id, kind, resource.status, to, actor, now, resource.scopeKey, reason ? { reason } : {});
+    await this.db.transaction(async (tx) => {
+      tx.collection(C.resources).set(resource.id, next, { ifVersion: resource.__version } as never);
+      tx.collection(C.events).set(event.id, event, { requireAbsent: true } as never);
+    });
+    return next;
+  }
+
+  /** Retire: no longer offered by its publisher. Identifiers stay claimed so it is not recreated by a crawl. */
+  retire(resourceId: string, viewer: Viewer, actor: string, reason?: string) {
+    return this.#transition(resourceId, viewer, "retired", "retired", ["active", "suspended"], actor, reason);
+  }
+
+  /** Suspend: withheld by an operator (e.g. reported as malicious). */
+  suspend(resourceId: string, viewer: Viewer, actor: string, reason?: string) {
+    return this.#transition(resourceId, viewer, "suspended", "suspended", ["active", "retired"], actor, reason);
+  }
+
+  reactivate(resourceId: string, viewer: Viewer, actor: string, reason?: string) {
+    return this.#transition(resourceId, viewer, "active", "reactivated", ["retired", "suspended"], actor, reason);
+  }
+
+  /**
+   * Explicitly merge `loserId` into `winnerId`. Same scope and type only. The loser's
+   * identifiers are re-pointed; its statements stay under its own id and are read
+   * through the winner. Nothing is deleted, and the loser id keeps resolving.
+   */
+  async merge(loserId: string, winnerId: string, viewer: Viewer, actor: string, reason?: string): Promise<void> {
+    const { resource: loser } = await this.#visibleResource(loserId, viewer);
+    const { resource: winner } = await this.#visibleResource(winnerId, viewer);
+    if (loser.id === winner.id) throw new LedgerError("CONFLICT", "resources are already one");
+    if (loser.scopeKey !== winner.scopeKey) throw new LedgerError("CONFLICT", "cannot merge across visibility scopes");
+    if (loser.type !== winner.type) throw new LedgerError("CONFLICT", "cannot merge resources of different types");
+    const identifiers = await this.#queryAll<IdentifierRecord>(C.identifiers, [
+      { field: "resourceId", in: [loser.id, ...loser.aliases] },
+      { field: "scopeKey", eq: loser.scopeKey },
+    ]);
+    const now = this.#now().toISOString();
+    await this.db.transaction(async (tx) => {
+      tx.collection(C.resources).set(
+        loser.id,
+        { ...strip(loser)!, status: "merged", mergedInto: winner.id, updatedAt: now },
+        { ifVersion: loser.__version } as never,
+      );
+      tx.collection(C.resources).set(
+        winner.id,
+        { ...strip(winner)!, aliases: [...new Set([...winner.aliases, loser.id, ...loser.aliases])], updatedAt: now },
+        { ifVersion: winner.__version } as never,
+      );
+      for (const rec of identifiers) {
+        tx.collection(C.identifiers).set(rec.id, { ...strip(rec)!, resourceId: winner.id }, { ifVersion: rec.__version } as never);
+      }
+      const extra = reason ? { reason } : {};
+      const e1 = this.#event(loser.id, "merged", loser.status, "merged", actor, now, loser.scopeKey, { ...extra, relatedResourceId: winner.id });
+      const e2 = this.#event(winner.id, "absorbed", winner.status, winner.status, actor, now, winner.scopeKey, { ...extra, relatedResourceId: loser.id });
+      tx.collection(C.events).set(e1.id, e1, { requireAbsent: true } as never);
+      tx.collection(C.events).set(e2.id, e2, { requireAbsent: true } as never);
+    });
+  }
+
+  // ---------------------------------------------------------------- views
+
+  /**
+   * Describe a resource as the viewer may see it, optionally as of a past time.
+   * Claims from every source are kept side by side; nothing is collapsed except
+   * the deterministic `display` choice.
+   */
+  async describe(resourceId: string, viewer: Viewer, options: { at?: string } = {}): Promise<ResourceView> {
+    if (options.at) assertIso(options.at, "at");
+    const asOf = options.at ?? this.#now().toISOString();
+    const { resource, resolvedFrom } = await this.#visibleResource(resourceId, viewer);
+    const ids = [resource.id, ...resource.aliases];
+    const scope: Where = { field: "scopeKey", eq: resource.scopeKey };
+
+    const [identifiers, statements, outgoing, incoming, verifications, observations] = await Promise.all([
+      this.#queryAll<IdentifierRecord>(C.identifiers, [{ field: "resourceId", in: [resource.id] }, scope]),
+      this.#queryAll<StatementRecord>(C.statements, [{ field: "resourceId", in: ids }, scope]),
+      this.#queryAll<RelationshipRecord>(C.relationships, [{ field: "from", in: ids }, scope]),
+      this.#queryAll<RelationshipRecord>(C.relationships, [{ field: "to", in: ids }, scope]),
+      this.#queryAll<VerificationRecord>(C.verifications, [{ field: "resourceId", in: ids }, scope]),
+      this.#queryAll<ObservationRecord>(C.observations, [{ field: "resourceId", in: ids }, scope]),
+    ]);
+    const lastObservedAt = observations
+      .map((o) => o.observedAt)
+      .filter((t) => t <= asOf)
+      .sort()
+      .at(-1);
+
+    const inTime = <T extends { observedAt: string }>(r: T) => r.observedAt <= asOf;
+    const verifiedAt = verifications.filter((v) => v.checkedAt <= asOf).map((v) => strip(v)!);
+    const evidence = summarizeEvidence({
+      status: resource.status,
+      statements: statements.filter(inTime).map((s) => strip(s)!),
+      verifications: verifiedAt,
+      at: asOf,
+    });
+
+    // Latest statement per (predicate, source); a retraction ends that source's claim.
+    const latest = new Map<string, StatementRecord>();
+    for (const s of statements.filter(inTime).sort(byObserved)) {
+      latest.set(`${s.predicate}\u0000${s.sourceKey}`, s);
+    }
+    const claims: Record<string, Claim[]> = {};
+    for (const s of latest.values()) {
+      if (s.retracted) continue;
+      (claims[s.predicate] ??= []).push({
+        value: s.value,
+        basis: s.basis,
+        source: s.source,
+        sourceKey: s.sourceKey,
+        observedAt: s.observedAt,
+        observationId: s.observationId,
+        ownerVerified: evidence.verifiedOwners.includes(s.sourceKey),
+      });
+    }
+    const display: Record<string, unknown> = {};
+    for (const [predicate, list] of Object.entries(claims)) {
+      list.sort(byPrecedence);
+      display[predicate] = list[0]!.value;
+    }
+
+    const rel = (r: RelationshipRecord) => r.observedAt <= asOf;
+    return {
+      resource: strip(resource)!,
+      ...(lastObservedAt ? { lastObservedAt } : {}),
+      ...(resolvedFrom ? { resolvedFrom } : {}),
+      identifiers: identifiers
+        .map((i) => ({ scheme: i.scheme, value: i.value }))
+        .sort((a, b) => (a.scheme + a.value).localeCompare(b.scheme + b.value)),
+      claims,
+      display,
+      relationships: {
+        outgoing: outgoing.filter(rel).map(({ kind, to, basis, sourceKey, observedAt, observationId }) => ({ kind, to, basis, sourceKey, observedAt, observationId })),
+        incoming: incoming.filter(rel).map(({ kind, from, basis, sourceKey, observedAt, observationId }) => ({ kind, from, basis, sourceKey, observedAt, observationId })),
+      },
+      evidence,
+      asOf,
+    };
+  }
+
+  /** Every observation recorded for a resource (and resources merged into it), oldest first. */
+  async history(resourceId: string, viewer: Viewer): Promise<{ observations: ObservationRecord[]; events: LifecycleEvent[] }> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    const ids = [resource.id, ...resource.aliases];
+    const scope: Where = { field: "scopeKey", eq: resource.scopeKey };
+    const [observations, events] = await Promise.all([
+      this.#queryAll<ObservationRecord>(C.observations, [{ field: "resourceId", in: ids }, scope]),
+      this.#queryAll<LifecycleEvent>(C.events, [{ field: "resourceId", in: ids }, scope]),
+    ]);
+    return {
+      observations: observations.map((o) => strip(o)!).sort((a, b) => a.observedAt.localeCompare(b.observedAt) || a.id.localeCompare(b.id)),
+      events: events.map((e) => strip(e)!).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)),
+    };
+  }
+
+  /** Observations that could not be attached because their identifiers matched several resources. */
+  async conflicts(viewer: Viewer): Promise<ObservationRecord[]> {
+    const records = await this.#queryAll<ObservationRecord>(C.observations, [
+      { field: "outcome", eq: "conflict" },
+      { field: "scopeKey", in: this.#scopeKeys(viewer) },
+    ]);
+    return records.map((r) => strip(r)!);
+  }
+
+  async duplicateCandidates(viewer: Viewer): Promise<DuplicateCandidate[]> {
+    const records = await this.#queryAll<DuplicateCandidate>(C.candidates, [{ field: "scopeKey", in: this.#scopeKeys(viewer) }]);
+    return records.map(({ resourceId, otherResourceId, reason }) => ({ resourceId, otherResourceId, reason }));
+  }
+}
+
+function byObserved(a: StatementRecord, b: StatementRecord): number {
+  return a.observedAt.localeCompare(b.observedAt) || a.id.localeCompare(b.id);
+}
+
+const BASIS_RANK: Record<StatementRecord["basis"], number> = { observed: 1, declared: 2, extracted: 3 };
+
+/** Ownership-verified source first, then observed > declared > extracted, then most recent. */
+function byPrecedence(a: Claim, b: Claim): number {
+  if (a.ownerVerified !== b.ownerVerified) return a.ownerVerified ? -1 : 1;
+  const r = BASIS_RANK[a.basis] - BASIS_RANK[b.basis];
+  if (r !== 0) return r;
+  return b.observedAt.localeCompare(a.observedAt) || a.sourceKey.localeCompare(b.sourceKey);
+}

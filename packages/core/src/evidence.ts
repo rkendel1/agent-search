@@ -1,0 +1,107 @@
+import {
+  VERIFICATION_DIMENSIONS,
+  type ResourceStatus,
+  type StatementRecord,
+  type VerificationDimension,
+  type VerificationRecord,
+} from "./model.js";
+
+export type TargetState = "verified" | "failed" | "expired" | "unverifiable";
+export type DimensionState = TargetState | "mixed" | "unverified";
+
+export interface DimensionSummary {
+  state: DimensionState;
+  /** Latest record per checked target. A target is what was checked within the dimension. */
+  targets: Record<string, { state: TargetState; checkedAt: string; method: string; verificationId: string }>;
+}
+
+/**
+ * Evidence about a resource, kept independent of relevance.
+ *
+ * `labels` uses the product vocabulary: self-declared, ownership-verified,
+ * endpoint-verified, protocol-verified, capability-verified,
+ * independently-corroborated, unverified, unavailable, suspended, retired.
+ */
+export interface EvidenceSummary {
+  declared: boolean;
+  /** Source keys with a current declared statement. */
+  declaredBy: string[];
+  /** Source keys whose ownership of the resource is currently verified (ownership target = source key). */
+  verifiedOwners: string[];
+  dimensions: Record<VerificationDimension, DimensionSummary>;
+  availability: "available" | "unavailable" | "unknown";
+  status: ResourceStatus;
+  labels: string[];
+}
+
+const LABEL: Record<VerificationDimension, string> = {
+  ownership: "ownership-verified",
+  endpoint: "endpoint-verified",
+  protocol: "protocol-verified",
+  capability: "capability-verified",
+  corroboration: "independently-corroborated",
+};
+
+export function summarizeEvidence(input: {
+  status: ResourceStatus;
+  statements: readonly StatementRecord[];
+  verifications: readonly VerificationRecord[];
+  /** ISO time the summary describes; expiry is evaluated against it. */
+  at: string;
+}): EvidenceSummary {
+  // Current declared claims: latest statement per (predicate, source) that is not a retraction.
+  const latest = new Map<string, StatementRecord>();
+  for (const s of [...input.statements].sort((a, b) => a.observedAt.localeCompare(b.observedAt) || a.id.localeCompare(b.id))) {
+    latest.set(`${s.predicate}\u0000${s.sourceKey}`, s);
+  }
+  const declaredBy = [...new Set([...latest.values()].filter((s) => !s.retracted && s.basis === "declared").map((s) => s.sourceKey))].sort();
+
+  const dimensions = {} as Record<VerificationDimension, DimensionSummary>;
+  const ordered = [...input.verifications].sort((a, b) => a.checkedAt.localeCompare(b.checkedAt) || a.id.localeCompare(b.id));
+  for (const dimension of VERIFICATION_DIMENSIONS) {
+    const targets: DimensionSummary["targets"] = {};
+    for (const v of ordered.filter((r) => r.dimension === dimension)) {
+      const expired = v.outcome === "verified" && v.expiresAt !== undefined && v.expiresAt <= input.at;
+      targets[v.target ?? "*"] = {
+        state: expired ? "expired" : v.outcome,
+        checkedAt: v.checkedAt,
+        method: v.method,
+        verificationId: v.id,
+      };
+    }
+    const states = new Set(Object.values(targets).map((t) => t.state));
+    let state: DimensionState;
+    if (states.size === 0) state = "unverified";
+    else if (states.size === 1) state = [...states][0]!;
+    else state = "mixed";
+    dimensions[dimension] = { state, targets };
+  }
+
+  const verifiedOwners = Object.entries(dimensions.ownership.targets)
+    .filter(([, t]) => t.state === "verified")
+    .map(([target]) => target)
+    .sort();
+
+  const endpointStates = Object.values(dimensions.endpoint.targets);
+  const availability: EvidenceSummary["availability"] =
+    endpointStates.length === 0
+      ? "unknown"
+      : endpointStates.some((t) => t.state === "verified")
+        ? "available"
+        : endpointStates.every((t) => t.state === "failed")
+          ? "unavailable"
+          : "unknown";
+
+  const labels: string[] = [];
+  if (declaredBy.length > 0) labels.push("self-declared");
+  for (const d of VERIFICATION_DIMENSIONS) {
+    const s = dimensions[d];
+    if (Object.values(s.targets).some((t) => t.state === "verified")) labels.push(LABEL[d]);
+  }
+  if (!VERIFICATION_DIMENSIONS.some((d) => labels.includes(LABEL[d]))) labels.push("unverified");
+  if (availability === "unavailable") labels.push("unavailable");
+  if (input.status === "suspended") labels.push("suspended");
+  if (input.status === "retired") labels.push("retired");
+
+  return { declared: declaredBy.length > 0, declaredBy, verifiedOwners, dimensions, availability, status: input.status, labels };
+}
