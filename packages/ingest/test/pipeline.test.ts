@@ -375,3 +375,22 @@ test("only the web network is enabled", async () => {
   await assert.rejects(service.startRun({ seeds: [{ kind: "origin", url: "http://x.onion" }], network: "tor" }), /not enabled/);
   await ledger.close();
 });
+
+test("a browser-rendered page is recorded with browser-html provenance, idempotently", async () => {
+  const ledger = new ResourceLedger({ path: "memory", namespace: `r${Math.random().toString(36).slice(2)}` });
+  const service = new DiscoveryService({ ledger, retriever: new Retriever([]) });
+  const page = {
+    finalUrl: "https://spa.example.com/",
+    renderedHtml: '<html><head><title>Rendered SPA</title><meta name="description" content="Only after JavaScript"></head><body></body></html>',
+    renderedHash: "sha256:abc",
+    capturedAt: "2026-12-09T00:00:00.000Z",
+  };
+  const first = await service.recordRendered(page);
+  const again = await service.recordRendered(page);
+  assert.equal(first.resourceIds.length, 1);
+  assert.deepEqual(again.resourceIds, first.resourceIds);
+  const view = await ledger.describe(first.resourceIds[0]!, { scopes: [{ scope: "public" }] });
+  assert.equal(view.display.name, "Rendered SPA");
+  assert.deepEqual(view.claims.name!.map((c) => c.source.adapter), ["browser-html"]);
+  assert.equal((await ledger.history(first.resourceIds[0]!, { scopes: [{ scope: "public" }] })).observations.length, 1);
+});

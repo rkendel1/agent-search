@@ -1,0 +1,232 @@
+/*!
+ * AppPort Search UI: a dependency-free search box for any page.
+ *
+ *   <div id="search"></div>
+ *   <script src="http://127.0.0.1:8787/ui/appport-search.js"></script>
+ *   <script>
+ *     AppPortSearch.mount("#search", { baseUrl: "http://127.0.0.1:8787", apiKey: "app_live_..." });
+ *   </script>
+ *
+ * Use a key created for this page's origin with search.read only
+ * (`appport-search key create --name web --origin https://your.site`): it is visible to
+ * anyone who loads the page. All result text is inserted as text, never as HTML.
+ */
+(function (root) {
+  "use strict";
+
+  var STYLE =
+    ".aps{font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;color:#1d2433;max-width:760px}" +
+    ".aps form{display:flex;gap:8px;margin:0 0 12px}" +
+    ".aps input[type=search]{flex:1;padding:8px 10px;border:1px solid #c5cbd6;border-radius:6px;font:inherit}" +
+    ".aps button{padding:8px 14px;border:1px solid #2f5bd3;background:#2f5bd3;color:#fff;border-radius:6px;font:inherit;cursor:pointer}" +
+    ".aps button[disabled]{opacity:.6;cursor:default}" +
+    ".aps .aps-more{background:#fff;color:#2f5bd3;margin-top:8px}" +
+    ".aps ol{list-style:none;margin:0;padding:0}" +
+    ".aps li{padding:10px 0;border-top:1px solid #e6e9ef}" +
+    ".aps .aps-title{font-weight:600;font-size:15px}" +
+    ".aps .aps-url{color:#3b6e3b;font-size:12px;word-break:break-all}" +
+    ".aps .aps-desc{margin:2px 0}" +
+    ".aps .aps-meta{font-size:12px;color:#5b6475;display:flex;flex-wrap:wrap;gap:6px}" +
+    ".aps .aps-chip{border:1px solid #d5dae3;border-radius:10px;padding:0 7px}" +
+    ".aps .aps-chip.v{border-color:#2e8b57;color:#2e8b57}" +
+    ".aps .aps-status{font-size:13px;color:#5b6475;margin:6px 0}" +
+    ".aps .aps-error{color:#b3261e}" +
+    ".aps .aps-note{font-size:12px;color:#7a8191;margin-top:10px}";
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = String(text);
+    return e;
+  }
+
+  function safeHref(url) {
+    try {
+      var u = new URL(url);
+      return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function ensureStyle() {
+    if (document.getElementById("aps-style")) return;
+    var s = document.createElement("style");
+    s.id = "aps-style";
+    s.textContent = STYLE;
+    document.head.appendChild(s);
+  }
+
+  function provenance(r) {
+    var chips = [];
+    var ev = r.evidence || {};
+    (ev.verified || []).forEach(function (l) {
+      chips.push({ text: l, verified: true });
+    });
+    if (ev.publisherClaimed) chips.push({ text: "publisher-claimed" });
+    var methods = (ev.retrieved && ev.retrieved.methods) || [];
+    if (methods.indexOf("browser") >= 0) chips.push({ text: "browser-rendered" });
+    if (methods.indexOf("http") >= 0) chips.push({ text: "retrieved" });
+    (ev.sourceKinds || []).forEach(function (k) {
+      chips.push({ text: "source: " + k });
+    });
+    if (!(ev.verified || []).length) chips.push({ text: "unverified" });
+    return chips;
+  }
+
+  function mount(target, options) {
+    var host = typeof target === "string" ? document.querySelector(target) : target;
+    if (!host) throw new Error("AppPortSearch.mount: target not found");
+    options = options || {};
+    if (!options.baseUrl) throw new Error("AppPortSearch.mount: baseUrl is required");
+    if (!options.apiKey) throw new Error("AppPortSearch.mount: apiKey is required");
+    var base = String(options.baseUrl).replace(/\/+$/, "");
+    var limit = Math.max(1, Math.min(50, options.limit || 10));
+    ensureStyle();
+
+    var rootEl = el("div", "aps");
+    var form = el("form");
+    form.setAttribute("role", "search");
+    var input = el("input");
+    input.type = "search";
+    input.name = "q";
+    input.placeholder = options.placeholder || "Search agents, APIs, MCP servers, documents…";
+    input.setAttribute("aria-label", "Search");
+    input.maxLength = 512;
+    var button = el("button", null, "Search");
+    button.type = "submit";
+    form.appendChild(input);
+    form.appendChild(button);
+    var status = el("div", "aps-status");
+    status.setAttribute("aria-live", "polite");
+    var list = el("ol");
+    var more = el("button", "aps-more", "More results");
+    more.type = "button";
+    more.hidden = true;
+    var note = el("div", "aps-note");
+    rootEl.appendChild(form);
+    rootEl.appendChild(status);
+    rootEl.appendChild(list);
+    rootEl.appendChild(more);
+    rootEl.appendChild(note);
+    host.appendChild(rootEl);
+
+    var state = { q: "", cursor: null, shown: 0, controller: null };
+
+    function setBusy(busy) {
+      button.disabled = busy;
+      more.disabled = busy;
+      if (busy) {
+        status.className = "aps-status";
+        status.textContent = "Searching…";
+      }
+    }
+
+    function render(r) {
+      var li = el("li");
+      var href = safeHref(r.url);
+      var title = el(href ? "a" : "span", "aps-title", r.title || r.id);
+      if (href) {
+        title.href = href;
+        title.target = "_blank";
+        title.rel = "noopener noreferrer nofollow";
+      }
+      li.appendChild(title);
+      if (href) li.appendChild(el("div", "aps-url", href));
+      if (r.description) li.appendChild(el("div", "aps-desc", r.description));
+      var meta = el("div", "aps-meta");
+      meta.appendChild(el("span", "aps-chip", r.type));
+      (r.protocols || []).forEach(function (p) {
+        meta.appendChild(el("span", "aps-chip", p));
+      });
+      provenance(r).forEach(function (c) {
+        meta.appendChild(el("span", "aps-chip" + (c.verified ? " v" : ""), c.text));
+      });
+      if (r.status && r.status !== "active") meta.appendChild(el("span", "aps-chip", r.status));
+      li.appendChild(meta);
+      list.appendChild(li);
+    }
+
+    function run(append) {
+      if (state.controller) state.controller.abort();
+      var controller = typeof AbortController === "function" ? new AbortController() : null;
+      state.controller = controller;
+      setBusy(true);
+      var body = { q: state.q, limit: limit };
+      if (options.types) body.types = options.types;
+      if (append && state.cursor) body.cursor = state.cursor;
+      return fetch(base + "/v1/search", {
+        method: "POST",
+        headers: { authorization: "Bearer " + options.apiKey, "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller ? controller.signal : undefined,
+      })
+        .then(function (res) {
+          return res.text().then(function (text) {
+            var json = null;
+            try {
+              json = text ? JSON.parse(text) : null;
+            } catch (e) {}
+            if (!res.ok) {
+              var msg = (json && json.error && json.error.message) || "HTTP " + res.status;
+              var err = new Error(msg);
+              err.code = json && json.error && json.error.code;
+              throw err;
+            }
+            return json;
+          });
+        })
+        .then(function (data) {
+          if (!append) {
+            list.textContent = "";
+            state.shown = 0;
+          }
+          data.results.forEach(render);
+          state.shown += data.results.length;
+          state.cursor = data.nextCursor || null;
+          more.hidden = !state.cursor;
+          status.className = "aps-status";
+          status.textContent = data.total === 0 ? "No results." : "Showing " + state.shown + " of " + data.total + (state.cursor ? "" : " (all results)");
+          note.textContent = data.coverage && data.coverage.note ? data.coverage.note : "";
+          if (typeof options.onResults === "function") options.onResults(data);
+        })
+        .catch(function (e) {
+          if (e && e.name === "AbortError") return;
+          status.className = "aps-status aps-error";
+          status.textContent = "Search failed: " + (e && e.message ? e.message : "network error");
+          if (e && e.code === "search.CURSOR_STALE") {
+            state.cursor = null;
+            more.hidden = true;
+          }
+        })
+        .then(function () {
+          if (state.controller === controller) setBusy(false);
+        });
+    }
+
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      state.q = input.value.trim();
+      state.cursor = null;
+      run(false);
+    });
+    more.addEventListener("click", function () {
+      run(true);
+    });
+
+    return {
+      search: function (q) {
+        input.value = q == null ? "" : String(q);
+        state.q = input.value.trim();
+        state.cursor = null;
+        return run(false);
+      },
+      destroy: function () {
+        if (state.controller) state.controller.abort();
+        host.removeChild(rootEl);
+      },
+    };
+  }
+
+  root.AppPortSearch = { mount: mount, version: "0.1.0" };
+})(typeof window !== "undefined" ? window : this);

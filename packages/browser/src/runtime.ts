@@ -165,8 +165,12 @@ export type InspectResult =
 
 export type InspectFailure = "invalid-url" | "robots-disallowed" | "retrieval-failed" | "not-html" | "timeout" | "budget-exceeded" | "busy" | "browser-error" | "aborted";
 
-/** Decides whether a URL may be retrieved under robots.txt. Injected so the runtime does not own crawl policy. */
-export type RobotsCheck = (url: string) => Promise<boolean>;
+/**
+ * Decides whether a URL may be retrieved under robots.txt. Injected so the runtime does not
+ * own crawl policy. Return `refused` with a retrieval category when robots.txt itself could
+ * not be fetched because the destination is refused by policy: that, not robots, is the cause.
+ */
+export type RobotsCheck = (url: string) => Promise<boolean | { allowed: boolean; refused?: string }>;
 
 export interface BrowserRuntimeOptions {
   retriever: Retriever;
@@ -261,6 +265,11 @@ export class BrowserRuntime {
     this.#now = options.now ?? (() => new Date());
   }
 
+  async #robotsDecision(url: string): Promise<{ allowed: boolean; refused?: string }> {
+    const d = await this.#robots!(url);
+    return typeof d === "boolean" ? { allowed: d } : d;
+  }
+
   get engine(): { id: string; version: string } {
     return { id: this.#engine.id, version: this.#engine.version };
   }
@@ -330,7 +339,11 @@ export class BrowserRuntime {
     const interactive = !!(want.expand || want.scroll || want.follow);
     if (interactive && !this.#allowInteraction) return fail("invalid-url", "interactions are not enabled for this browser runtime");
     if (want.scroll !== undefined && (!Number.isInteger(want.scroll) || want.scroll < 0 || want.scroll > 10)) return fail("invalid-url", "scroll must be an integer from 0 to 10");
-    if (this.#robots && !(await this.#robots(start.href))) return fail("robots-disallowed", "robots.txt does not allow this page");
+    if (this.#robots) {
+      const decision = await this.#robotsDecision(start.href);
+      if (decision.refused) return fail("retrieval-failed", `${decision.refused}: the destination is refused by the retrieval policy`);
+      if (!decision.allowed) return fail("robots-disallowed", "robots.txt does not allow this page");
+    }
 
     if (!(await this.#gate.acquire())) return fail("busy", "the browser is at capacity; try again later");
     const abort = new AbortController();
@@ -390,7 +403,11 @@ export class BrowserRuntime {
           if (req.frame() !== mainPage?.mainFrame() || req.frame().parentFrame()) return block(route, url, type, "frame");
           if (!allowedNavigations.has(withoutFragment(url))) return block(route, url, type, "page-navigation");
         }
-        if (this.#robots && ROBOTS_TYPES.has(type) && !isDocument && !(await this.#robots(url))) return block(route, url, type, "robots");
+        if (this.#robots && ROBOTS_TYPES.has(type) && !isDocument) {
+          const decision = await this.#robotsDecision(url);
+          if (decision.refused) return block(route, url, type, decision.refused);
+          if (!decision.allowed) return block(route, url, type, "robots");
+        }
 
         let result: RetrievalResult | undefined = fetched.get(withoutFragment(url));
         if (!result) {
@@ -518,7 +535,7 @@ export class BrowserRuntime {
           .filter((h, i, all) => all.indexOf(h) === i && h !== withoutFragment(first.finalUrl));
         for (const href of candidates.slice(0, max)) {
           if (abort.signal.aborted) break;
-          if (this.#robots && !(await this.#robots(href))) {
+          if (this.#robots && !(await this.#robotsDecision(href)).allowed) {
             log.push({ url: href, resourceType: "document", outcome: "blocked", reason: "robots" });
             totals.blocked++;
             continue;

@@ -1,1 +1,52 @@
-{"name":"@appport/search","version":"0.1.0","private":true,"type":"module"}
+{
+  "name": "@appport/search",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AppPort Search: a standalone, self-hosted search service over an authoritative resource ledger. REST and AppPort APIs, API keys, a durable worker, an optional isolated browser, a TypeScript client and a drop-in search UI.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "appport-search": "dist/src/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./client": {
+      "types": "./dist/src/client.d.ts",
+      "import": "./dist/src/client.js"
+    },
+    "./ui/appport-search.js": "./ui/appport-search.js"
+  },
+  "files": [
+    "dist/src",
+    "ui"
+  ],
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsc -p tsconfig.json && chmod +x dist/src/cli.js",
+    "test": "npm run build && node --test --test-concurrency=1 dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@appport/authorization": "1.4.0",
+    "@appport/core": "1.14.0",
+    "@appport/protocol": "1.8.0",
+    "@appport/schema": "1.2.2",
+    "@appport/search-browser": "0.1.0",
+    "@appport/search-core": "0.1.0",
+    "@appport/search-index": "0.1.0",
+    "@appport/search-ingest": "0.1.0",
+    "@appport/search-retrieval": "0.1.0",
+    "@appport/server": "1.5.1",
+    "@appport/services": "0.23.0",
+    "@feltdb/core": "0.26.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

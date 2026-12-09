@@ -1,0 +1,332 @@
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+import { AuthorityError, PERMISSIONS, type Permission } from "./authority.js";
+import { ConfigError, ENV, baseUrl, configPath, initDataDir, loadConfig, type SearchConfig } from "./config.js";
+import { startHttp } from "./http.js";
+import { SearchRuntime, SearchWorker } from "./runtime.js";
+import { mcpRegistryProvider } from "./providers.js";
+import { summarizeRun, type Seed } from "@appport/search-ingest";
+import { visibilityOfScope } from "@appport/search-core";
+import { readState } from "@appport/search-index";
+
+const HELP = `appport-search: run and manage a standalone AppPort Search service
+
+Usage: appport-search <command> [options]
+
+Setup
+  init                      Create the data directory, config and verifier key; build the empty index;
+                            create a server key and a browser key for the built-in UI.
+      --port <n>            Port to record in config.json (default 8787)
+      --host <addr>         Interface to listen on (default 127.0.0.1)
+      --browser             Enable the browser runtime (search.browse)
+      --no-key              Do not create keys
+
+Keys (the secret is printed once and never stored)
+  key create --name <name> [--owner <who>] [--permissions <p,...>] [--scope <s>]... [--origin <o>]... [--rpm <n>] [--json]
+                            permissions: ${PERMISSIONS.join(", ")} (default search.read)
+                            --origin makes a browser key (search.read only)
+  key list [--json]
+  key revoke <id>
+  key rotate <id> [--json]
+
+Run
+  start [--no-worker] [--port <n>] [--host <addr>]   HTTP API (+ worker unless --no-worker)
+  worker                    Worker only: discovery jobs, index projection, rebuilds
+
+Operate (as the operator; no key needed)
+  ingest <origin-url>... [--registry <name>] [--scope <s>] [--wait <seconds>]
+  rebuild                   Rebuild the index from the ledger
+  status [--json]
+  snippet                   Print the UI embed snippet
+
+Global
+  --data-dir <dir>          Data directory (default ./.appport-search, or ${ENV.dataDir})
+  -h, --help
+
+Environment: ${Object.values(ENV).join(", ")}`;
+
+const out = (s = "") => process.stdout.write(s + "\n");
+const err = (s: string) => process.stderr.write(s + "\n");
+
+function parse(argv: string[]) {
+  return parseArgs({
+    args: argv,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      "data-dir": { type: "string" },
+      port: { type: "string" },
+      host: { type: "string" },
+      browser: { type: "boolean" },
+      "no-key": { type: "boolean" },
+      "no-worker": { type: "boolean" },
+      name: { type: "string" },
+      owner: { type: "string" },
+      permissions: { type: "string" },
+      scope: { type: "string", multiple: true },
+      origin: { type: "string", multiple: true },
+      rpm: { type: "string" },
+      registry: { type: "string" },
+      wait: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+}
+
+function curlExample(base: string): string {
+  return `curl -s -X POST ${base}/v1/search -H "Authorization: Bearer $${ENV.apiKey}" -H "content-type: application/json" -d '{"q":"weather"}'`;
+}
+
+function uiSnippet(base: string, key = "<a browser key for this page's origin>"): string {
+  return [`<div id="search"></div>`, `<script src="${base}/ui/appport-search.js"></script>`, `<script>AppPortSearch.mount("#search", { baseUrl: "${base}", apiKey: "${key}" });</script>`].join("\n");
+}
+
+function printServerKey(config: SearchConfig, secret: string, grant: { id: string; name: string; keyPrefix: string; owner: string; permissions: string[]; scopes: string[]; origins: string[] }): void {
+  const base = baseUrl(config);
+  out(`Created key "${grant.name}" for ${grant.owner}`);
+  out(`  id ${grant.id}  prefix ${grant.keyPrefix}`);
+  out(`  permissions ${grant.permissions.join(", ")}  scopes ${grant.scopes.join(", ")}  origins ${grant.origins.length ? grant.origins.join(", ") : "none (server-side use only)"}`);
+  out();
+  out("The secret is shown once; Search stores only its hash. Add this line to your .env file:");
+  out();
+  out(`${ENV.apiKey}=${secret}`);
+  out();
+  out("Keep .env out of version control (add it to .gitignore). Load it into your shell with:  set -a; . ./.env; set +a");
+  out();
+  out(`Base URL: ${base}`);
+  out("Try it once the service is running (appport-search start):");
+  out(`  ${curlExample(base)}`);
+}
+
+async function withRuntime<T>(config: SearchConfig, fn: (rt: SearchRuntime) => Promise<T>): Promise<T> {
+  const rt = await SearchRuntime.open(config, { log: () => {} });
+  try {
+    return await fn(rt);
+  } finally {
+    await rt.close();
+  }
+}
+
+function keyInput(values: ReturnType<typeof parse>["values"]) {
+  const permissions = (values.permissions ?? "search.read").split(",").map((p) => p.trim()).filter(Boolean) as Permission[];
+  return {
+    name: values.name ?? "",
+    owner: values.owner ?? process.env["USER"] ?? "operator",
+    permissions,
+    ...(values.scope ? { scopes: values.scope } : {}),
+    ...(values.origin ? { origins: values.origin } : {}),
+    ...(values.rpm ? { requestsPerMinute: Number(values.rpm) } : {}),
+  };
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const { values, positionals } = parse(argv);
+  const [command, sub, arg] = positionals;
+  if (values.help || !command) {
+    out(HELP);
+    return command || values.help ? 0 : 1;
+  }
+  const dataDir = values["data-dir"];
+
+  if (command === "init") {
+    const dir = loadConfig(process.env, dataDir ? { dataDir } : {}).dataDir;
+    const { created } = initDataDir(dir, {
+      ...(values.port ? { port: Number(values.port) } : {}),
+      ...(values.host ? { host: values.host } : {}),
+      ...(values.browser ? { browser: { enabled: true } } : {}),
+    });
+    const config = loadConfig(process.env, { dataDir: dir });
+    out(created.length ? `Initialized ${dir}` : `${dir} already initialized; nothing overwritten`);
+    for (const c of created) out(`  created ${c}`);
+    await withRuntime(config, async (rt) => {
+      const state = await readState(rt.db as never);
+      if (!state || state.activeGen === 0) {
+        const s = await rt.projector.rebuild();
+        out(`  index built (generation ${s.gen}, ${s.indexed} documents)`);
+      }
+      await rt.projector.release();
+      if (values["no-key"]) return;
+      const existing = await rt.keys.list();
+      if (existing.some((k) => k.status === "active")) {
+        out(`  ${existing.filter((k) => k.status === "active").length} active key(s) exist; not creating more (appport-search key create)`);
+        return;
+      }
+      const server = await rt.keys.create({ name: "server", owner: "operator", permissions: ["search.read", "search.ingest", "search.browse", "search.admin"] });
+      const uiOrigin = new URL(baseUrl(config)).origin;
+      const ui = await rt.keys.create({ name: "ui", owner: "operator", permissions: ["search.read"], origins: [uiOrigin] });
+      out();
+      printServerKey(config, server.secret, server.grant);
+      out();
+      out(`Browser key for the built-in UI at ${baseUrl(config)}/ui (search.read, origin ${uiOrigin} only; paste it into the page):`);
+      out(`  ${ui.secret}`);
+      out();
+      out("Embed search in your own page (create a browser key for that page's origin):");
+      out(uiSnippet(baseUrl(config)).replace(/^/gm, "  "));
+      out();
+      out(`Next: appport-search start${dataDir ? ` --data-dir ${dataDir}` : ""}`);
+    });
+    return 0;
+  }
+
+  const config = loadConfig(process.env, dataDir ? { dataDir } : {});
+  if (!config.verifierKey) {
+    err(`${config.dataDir} is not initialized (no ${configPath(config.dataDir)} / secrets). Run: appport-search init${dataDir ? ` --data-dir ${dataDir}` : ""}`);
+    return 2;
+  }
+  if (values.port) config.port = Number(values.port);
+  if (values.host) config.host = values.host;
+
+  if (command === "key") {
+    return withRuntime(config, async (rt) => {
+      if (sub === "create") {
+        const { secret, grant } = await rt.keys.create(keyInput(values));
+        if (values.json) out(JSON.stringify({ id: grant.id, secret, env: `${ENV.apiKey}=${secret}`, grant }));
+        else if (grant.origins.length) {
+          out(`Created browser key "${grant.name}" (id ${grant.id}) for ${grant.origins.join(", ")}: search.read only.`);
+          out("It will be visible in your page's source. The secret is shown once:");
+          out();
+          out(secret);
+          out();
+          out(uiSnippet(baseUrl(config), secret));
+        } else printServerKey(config, secret, grant);
+        return 0;
+      }
+      if (sub === "list") {
+        const keys = await rt.keys.list();
+        if (values.json) out(JSON.stringify(keys));
+        else if (!keys.length) out("No keys. Create one: appport-search key create --name <name>");
+        else for (const k of keys) out(`${k.id}  ${k.keyPrefix}  ${k.status.padEnd(7)}  ${k.name}  owner=${k.owner}  ${k.permissions.join(",")}  scopes=${k.scopes.join(",")}${k.origins.length ? `  origins=${k.origins.join(",")}` : ""}${k.lastUsedAt ? `  last used ${k.lastUsedAt}` : ""}`);
+        return 0;
+      }
+      if (sub === "revoke" && arg) {
+        const k = await rt.keys.revoke(arg);
+        out(`Revoked ${k.id} (${k.name}). It is refused from now on.`);
+        return 0;
+      }
+      if (sub === "rotate" && arg) {
+        const r = await rt.keys.rotate(arg);
+        if (values.json) out(JSON.stringify({ id: r.grant.id, secret: r.secret, env: `${ENV.apiKey}=${r.secret}`, replaced: r.replaced }));
+        else {
+          out(`Replaced ${r.replaced}; the old secret no longer works. New key ${r.grant.id}, same grant.`);
+          out();
+          out(`${ENV.apiKey}=${r.secret}`);
+        }
+        return 0;
+      }
+      err("usage: appport-search key create|list|revoke <id>|rotate <id>");
+      return 1;
+    });
+  }
+
+  if (command === "start" || command === "worker") {
+    const rt = await SearchRuntime.open(config);
+    const worker = command === "worker" || !values["no-worker"] ? new SearchWorker(rt) : null;
+    const http = command === "start" ? await startHttp(rt) : null;
+    worker?.start();
+    if (http) {
+      out(`AppPort Search listening on ${http.url}`);
+      out(`  REST ${http.url}/v1   AppPort ${http.url}/.well-known/appport   UI ${http.url}/ui   health ${http.url}/healthz`);
+      out(worker ? "  worker: running in this process" : "  worker: not running here (start one with: appport-search worker)");
+    } else out("AppPort Search worker running");
+    if (config.storage === "memory") err("WARNING: in-memory storage. Everything is lost when this process exits.");
+    await new Promise<void>((resolve) => {
+      let stopping = false;
+      const stop = (signal: string) => {
+        if (stopping) return;
+        stopping = true;
+        rt.log("shutdown", { signal });
+        void (async () => {
+          await http?.close().catch(() => {});
+          await worker?.stop().catch(() => {});
+          await rt.close();
+          resolve();
+        })();
+      };
+      process.once("SIGINT", () => stop("SIGINT"));
+      process.once("SIGTERM", () => stop("SIGTERM"));
+    });
+    return 0;
+  }
+
+  if (command === "ingest") {
+    const seeds: Seed[] = positionals.slice(1).map((url) => ({ kind: "origin", url }) as Seed);
+    if (values.registry) seeds.push(...mcpRegistryProvider().seeds(values.registry));
+    if (!seeds.length) {
+      err("usage: appport-search ingest <origin-url>... [--registry <name>] [--scope public|org:<id>] [--wait <seconds>]");
+      return 1;
+    }
+    return withRuntime(config, async (rt) => {
+      const run = await rt.discovery.startRun({ seeds, visibility: visibilityOfScope(values.scope?.[0] ?? "public") });
+      out(`Started discovery run ${run.id} (${(await rt.discovery.tasks(run.id)).length} tasks)`);
+      const wait = Number(values.wait ?? 0);
+      if (wait > 0) {
+        const worker = new SearchWorker(rt, { pollMs: 200 });
+        const deadline = Date.now() + wait * 1000;
+        while (Date.now() < deadline && !(await rt.discovery.completeIfSettled(run.id))) {
+          await worker.tick();
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        await worker.tick();
+        await rt.projector.tick().catch(() => {});
+        const tasks = await rt.discovery.tasks(run.id);
+        out(`Run ${run.id}: ${JSON.stringify(summarizeRun(tasks))}`);
+        for (const t of tasks.filter((t) => t.outcome?.error)) out(`  ${t.status.padEnd(11)} ${t.url}  ${t.outcome!.error!.category}: ${t.outcome!.error!.message}`);
+      } else out("A running worker (appport-search start, or appport-search worker) will execute it.");
+      return 0;
+    });
+  }
+
+  if (command === "rebuild") {
+    return withRuntime(config, async (rt) => {
+      if (!(await rt.projector.acquire())) {
+        await rt.requestRebuild();
+        out("A worker holds the index writer; rebuild requested. The worker will run it.");
+        return 0;
+      }
+      const s = await rt.projector.rebuild();
+      out(`Rebuilt index: generation ${s.gen}, ${s.resources} resources, ${s.indexed} documents.`);
+      return 0;
+    });
+  }
+
+  if (command === "status") {
+    return withRuntime(config, async (rt) => {
+      const [index, worker, keys] = await Promise.all([rt.api.status(), rt.workerStatus(), rt.keys.list()]);
+      const runs = await rt.discovery.runningRuns(100);
+      const s = { dataDir: config.dataDir, storage: config.storage, baseUrl: baseUrl(config), index: index.state, worker, keys: { active: keys.filter((k) => k.status === "active").length, total: keys.length }, runningRuns: runs.length, browser: config.browser };
+      if (values.json) out(JSON.stringify(s));
+      else {
+        out(`data ${s.dataDir} (${s.storage})   base URL ${s.baseUrl}`);
+        out(`index generation ${index.state?.activeGen ?? 0}${index.state?.rebuild ? `, last rebuild ${index.state.rebuild.state} at ${index.state.rebuild.completedAt ?? index.state.rebuild.startedAt}` : ""}${index.state?.lastError ? `, last error: ${index.state.lastError.message}` : ""}`);
+        out(`workers ${worker.workers.filter((w) => !w.stale).length} live   running runs ${runs.length}   keys ${s.keys.active} active / ${s.keys.total}`);
+        out(`browser ${config.browser.enabled ? `enabled (interaction ${config.browser.interaction ? "on" : "off"})` : "disabled"}`);
+      }
+      return 0;
+    });
+  }
+
+  if (command === "snippet") {
+    out(uiSnippet(baseUrl(config)));
+    return 0;
+  }
+
+  err(`unknown command "${command}"\n`);
+  out(HELP);
+  return 1;
+}
+
+const isMain = process.argv[1] && import.meta.url === new URL(`file://${(await import("node:fs")).realpathSync(process.argv[1])}`).href;
+if (isMain) {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (e) => {
+      if (e instanceof ConfigError || e instanceof AuthorityError || (e as { code?: string }).code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" || (e as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
+        err(`error: ${(e as Error).message}`);
+        process.exit(1);
+      }
+      err(`error: ${(e as Error).message}`);
+      process.exit(1);
+    },
+  );
+}

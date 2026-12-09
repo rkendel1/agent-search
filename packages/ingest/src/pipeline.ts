@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServices, type JobService } from "@appport/services";
 import { LedgerError, scopeKeyOf, type IdentifierInput, type Network, type ObservationInput, type ResourceLedger, type ResourceType, type Viewer, type Visibility } from "@appport/search-core";
 import { isRetryable, type Retriever, type RetrievalFailure, type RetrievalResult } from "@appport/search-retrieval";
-import { DOCUMENT_ADAPTERS, appportFromDiscovery, discoverAppPort, type AdapterOutput, type AppPortVerification, type DocumentContext, type Finding, type FollowUpRule } from "./adapters/index.js";
+import { DOCUMENT_ADAPTERS, appportFromDiscovery, htmlAdapter, discoverAppPort, type AdapterOutput, type AppPortVerification, type DocumentContext, type Finding, type FollowUpRule } from "./adapters/index.js";
 import { isAllowed, parseRobots, type RobotsPolicy } from "./robots.js";
 
 /**
@@ -19,6 +19,8 @@ import { isAllowed, parseRobots, type RobotsPolicy } from "./robots.js";
 export const JOB_TYPE = "search.discovery.task";
 const CRAWLER_ID = "appport-search";
 export const PRODUCT_TOKEN = "AppPortSearchBot";
+/** Adapter identity of observations parsed from browser-rendered HTML. */
+export const BROWSER_HTML_ADAPTER = { id: "browser-html", version: "0.1.0" } as const;
 
 export interface DiscoveryPolicy {
   /** Retrievals per run (AppPort discovery counts 3). Hard maximum 1000. */
@@ -199,10 +201,17 @@ export class DiscoveryService {
     this.services =
       options.services ??
       createServices({ db: this.ledger.db as never, application: "appport-search", trustedLocalJobs: true } as never);
-    this.jobs.register(JOB_TYPE, async (job) => {
+    this.jobs.register(JOB_TYPE, async (job, execution?: { renewLease(): Promise<boolean> }) => {
       const payload = job.payload as { taskId: string };
       const lastAttempt = job.attemptCount + 1 >= job.maxAttempts;
-      await this.executeTask(payload.taskId, { lastAttempt, attempt: job.attemptCount + 1 });
+      // A task can outlast one job lease (an AppPort probe is three bounded retrievals):
+      // keep the lease while it runs. Without an authorizer (trusted local jobs) there is no lease to renew.
+      const renew = execution ? setInterval(() => void execution.renewLease().catch(() => false), 10_000) : undefined;
+      try {
+        await this.executeTask(payload.taskId, { lastAttempt, attempt: job.attemptCount + 1 });
+      } finally {
+        if (renew) clearInterval(renew);
+      }
     });
   }
 
@@ -261,6 +270,69 @@ export class DiscoveryService {
       { kind: "document", url: `${origin}/llms.txt`, adapter: "llms-txt", rule: "origin-probe:llms-txt", depth: 0 },
       { kind: "document", url: `${origin}/`, adapter: "html-page", rule: "origin-probe:homepage", depth: 0 },
     ];
+  }
+
+  /** Runs that still have work, oldest first (bounded). */
+  async runningRuns(limit = 100): Promise<DiscoveryRun[]> {
+    const page = await this.#db.query({ collection: RUNS, where: [{ field: "status", eq: "running" }], orderBy: [{ field: "createdAt", direction: "asc" }], limit: Math.min(limit, 1000) } as never);
+    return (page.records as unknown as Stored<DiscoveryRun>[]).map(({ __version: _v, ...r }) => r as DiscoveryRun);
+  }
+
+  /** Mark a run completed once none of its tasks is pending. Returns whether it is completed. */
+  async completeIfSettled(runId: string): Promise<boolean> {
+    const run = await this.getRun(runId);
+    if (!run) return false;
+    if (run.status === "completed") return true;
+    if ((await this.tasks(runId)).some((t) => t.status === "pending")) return false;
+    await this.#db.collection(RUNS).update(runId, { status: "completed", completedAt: this.#now().toISOString() });
+    return true;
+  }
+
+  /** Whether robots.txt allows retrieving a URL, under the same rules discovery tasks use (unreachable means no). */
+  async robotsAllows(url: string): Promise<{ allowed: boolean; refused?: string }> {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      return { allowed: false, refused: "invalid-url" };
+    }
+    if (u.protocol !== "http:" && u.protocol !== "https:") return { allowed: false, refused: "unsupported-scheme" };
+    const policy = await this.#robotsFor(u.origin);
+    // robots.txt could not be fetched because the destination itself is refused: report that.
+    if (policy.status === "unreachable" && policy.failure && DESTINATION_REFUSALS.has(policy.failure.category)) return { allowed: false, refused: policy.failure.category };
+    return { allowed: isAllowed(policy, u.pathname + u.search) };
+  }
+
+  /**
+   * Record a page rendered by the browser runtime. The rendered DOM is parsed by the HTML
+   * adapter; every observation is attributed to the "browser-html" adapter so evidence
+   * shows the content came from browser rendering, not HTTP retrieval. Idempotent per
+   * rendered content.
+   */
+  async recordRendered(page: { finalUrl: string; renderedHtml: string; renderedHash: string; capturedAt: string }, options: { visibility?: Visibility } = {}): Promise<{ resourceIds: string[]; findings: Finding[] }> {
+    const visibility = options.visibility ?? { scope: "public" };
+    const body = new TextEncoder().encode(page.renderedHtml);
+    const output = htmlAdapter.parse(body, {
+      url: page.finalUrl,
+      network: "web",
+      visibility,
+      observedAt: page.capturedAt,
+      origin: { kind: "retrieved", sourceKind: "crawler", sourceId: CRAWLER_ID },
+      content: { hash: page.renderedHash, mediaType: "text/html", bytes: body.byteLength },
+      mediaType: "text/html",
+    });
+    const resourceIds = new Set<string>();
+    if (output.status !== "parsed") return { resourceIds: [], findings: output.findings };
+    for (const [i, o] of output.observations.entries()) {
+      const input: ObservationInput = { ...o.input, source: { ...o.input.source, adapter: BROWSER_HTML_ADAPTER.id, adapterVersion: BROWSER_HTML_ADAPTER.version }, idempotencyKey: `rendered:${page.renderedHash}:${scopeKeyOf(visibility)}:${i}` };
+      try {
+        const r = await this.ledger.observe(input, o.requireExisting ? { requireExisting: true } : {});
+        if (r.resourceId) resourceIds.add(r.resourceId);
+      } catch (error) {
+        if (!(error instanceof LedgerError && error.code === "NOT_FOUND")) throw error;
+      }
+    }
+    return { resourceIds: [...resourceIds], findings: output.findings };
   }
 
   async getRun(id: string): Promise<DiscoveryRun | null> {
@@ -715,10 +787,7 @@ export class DiscoveryWorker {
   }
 
   async #complete(runId: string): Promise<void> {
-    const run = await this.#service.getRun(runId);
-    if (run && run.status === "running") {
-      await this.#service.ledger.db.collection(RUNS).update(runId, { status: "completed", completedAt: new Date().toISOString() });
-    }
+    await this.#service.completeIfSettled(runId);
   }
 }
 

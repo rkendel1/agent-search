@@ -1,0 +1,242 @@
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { createFeltDB } from "@feltdb/core";
+import { createServices } from "@appport/services";
+import { BrowserRuntime } from "@appport/search-browser";
+import { ResourceLedger } from "@appport/search-core";
+import { IndexProjector, IndexReader, SearchApi, readState } from "@appport/search-index";
+import { DiscoveryService } from "@appport/search-ingest";
+import { Retriever, WebNetworkAdapter } from "@appport/search-retrieval";
+import { KeyManager, OPERATOR_ID, APPLICATION_ID, localPolicyAuthorizer, searchExtension } from "./authority.js";
+import type { SearchConfig } from "./config.js";
+import { RateLimiter, UsageRecorder } from "./limits.js";
+import { mcpRegistryProvider, type SearchProvider } from "./providers.js";
+
+export type Log = (event: string, fields?: Record<string, unknown>) => void;
+
+/** JSON lines on stderr. Callers never pass secrets; key ids and prefixes only. */
+export function jsonLogger(level: SearchConfig["log"], stream: NodeJS.WritableStream = process.stderr): Log {
+  if (level === "silent") return () => {};
+  return (event, fields = {}) => {
+    if (level !== "debug" && event.startsWith("debug.")) return;
+    stream.write(JSON.stringify({ t: new Date().toISOString(), event, ...fields }) + "\n");
+  };
+}
+
+const WORKERS = "search_workers";
+const REQUESTS = "search_index_requests";
+
+export interface RuntimeOptions {
+  /** Replace the web retriever (tests use a fixture destination policy). */
+  retriever?: Retriever;
+  /** Replace the configured providers. */
+  providers?: SearchProvider[];
+  log?: Log;
+  now?: () => Date;
+}
+
+export class SearchRuntime {
+  readonly config: SearchConfig;
+  readonly db: ReturnType<typeof createFeltDB>;
+  readonly ledger: ResourceLedger;
+  readonly services: ReturnType<typeof createServices>;
+  readonly keys: KeyManager;
+  readonly retriever: Retriever;
+  readonly discovery: DiscoveryService;
+  readonly projector: IndexProjector;
+  readonly reader: IndexReader;
+  readonly api: SearchApi;
+  readonly browser: BrowserRuntime | undefined;
+  readonly usage: UsageRecorder;
+  readonly limiter = new RateLimiter();
+  readonly providers: ReadonlyMap<string, SearchProvider>;
+  readonly log: Log;
+  readonly instanceId = `${process.pid}-${randomBytes(3).toString("hex")}`;
+
+  private constructor(config: SearchConfig, options: RuntimeOptions) {
+    this.config = config;
+    this.log = options.log ?? jsonLogger(config.log);
+    if (!config.verifierKey) throw new Error("no API-key verifier key: run `appport-search init` or set APPPORT_SEARCH_VERIFIER_KEY");
+    if (config.storage === "memory") {
+      this.log("storage.memory", { warning: "in-memory storage: keys, ledger, tasks and index are lost when this process exits. Not for production." });
+      this.db = createFeltDB({ namespace: config.namespace, memory: true } as never);
+    } else if (config.storage === "remote") {
+      this.db = createFeltDB({ namespace: config.namespace, server: { url: config.feltdb!.url, ...(config.feltdb!.token ? { token: config.feltdb!.token } : {}) } } as never);
+    } else {
+      // Shared access: the API, the worker and CLI commands open the same files.
+      this.db = createFeltDB({ namespace: config.namespace, path: join(config.dataDir, "feltdb"), access: "shared" } as never);
+    }
+    this.ledger = new ResourceLedger({ db: this.db as never, ...(options.now ? { now: options.now } : {}) });
+    this.services = createServices({
+      db: this.db as never,
+      application: APPLICATION_ID,
+      authorizer: localPolicyAuthorizer(this.db as never, options.now ? { now: options.now } : {}),
+      extensions: [searchExtension],
+      apiKeyVerifierKey: config.verifierKey,
+    } as never);
+    this.keys = new KeyManager({ services: this.services, tenant: config.tenant, defaultRequestsPerMinute: config.limits.requestsPerMinute, ...(options.now ? { now: options.now } : {}) });
+    this.retriever = options.retriever ?? new Retriever([new WebNetworkAdapter()]);
+    this.discovery = new DiscoveryService({ ledger: this.ledger, retriever: this.retriever, services: this.services as never, operator: { principalId: OPERATOR_ID, principalType: "operator" }, ...(options.now ? { now: options.now } : {}) });
+    this.projector = new IndexProjector({ ledger: this.ledger, owner: `projector-${this.instanceId}`, log: this.log });
+    this.reader = new IndexReader(this.ledger);
+    this.api = new SearchApi({ ledger: this.ledger, reader: this.reader, projector: this.projector });
+    this.usage = new UsageRecorder(this.db as never, options.now);
+    this.providers = new Map((options.providers ?? [mcpRegistryProvider()]).map((p) => [p.id, p]));
+    this.browser = config.browser.enabled
+      ? new BrowserRuntime({
+          retriever: this.retriever,
+          robots: (url) => this.discovery.robotsAllows(url),
+          allowInteraction: config.browser.interaction,
+          concurrency: config.browser.concurrency,
+          log: this.log,
+        })
+      : undefined;
+  }
+
+  static async open(config: SearchConfig, options: RuntimeOptions = {}): Promise<SearchRuntime> {
+    const rt = new SearchRuntime(config, options);
+    // createServices needs no start step: services are live once constructed.
+    return rt;
+  }
+
+  /** Ask for an index rebuild: run it here when this process can take the writer lease, else leave it for the worker. */
+  async requestRebuild(): Promise<{ accepted: boolean; state: string }> {
+    await this.db.collection(REQUESTS).insert({ id: "rebuild", requestedAt: new Date().toISOString() } as never, "rebuild").catch(() => {});
+    return { accepted: true, state: "requested" };
+  }
+
+  /** Worker heartbeats, newest first. */
+  async workerStatus(): Promise<{ workers: { id: string; at: string; startedAt: string; pid: number; stale: boolean }[]; healthy: boolean }> {
+    const page = await this.db.query({ collection: WORKERS, limit: 100 } as never);
+    const now = Date.now();
+    const workers = (page.records as unknown as { id: string; at: string; startedAt: string; pid: number }[])
+      .map(({ id, at, startedAt, pid }) => ({ id, at, startedAt, pid, stale: now - Date.parse(at) > 30_000 }))
+      .sort((a, b) => b.at.localeCompare(a.at));
+    return { workers, healthy: workers.some((w) => !w.stale) };
+  }
+
+  async readiness(): Promise<{ ready: boolean; checks: Record<string, { ok: boolean; detail?: string }> }> {
+    const checks: Record<string, { ok: boolean; detail?: string }> = {};
+    try {
+      const state = await readState(this.db as never);
+      checks["storage"] = { ok: true };
+      checks["index"] = state && state.activeGen > 0 ? { ok: true, detail: `generation ${state.activeGen}` } : { ok: false, detail: state?.rebuild?.state === "building" ? "initial build in progress" : "not built yet (the worker builds it)" };
+    } catch (e) {
+      checks["storage"] = { ok: false, detail: (e as Error).message.slice(0, 200) };
+    }
+    const w = await this.workerStatus().catch(() => ({ healthy: false, workers: [] }));
+    checks["worker"] = w.healthy ? { ok: true } : { ok: false, detail: "no worker heartbeat in the last 30 s" };
+    return { ready: Object.values(checks).every((c) => c.ok), checks };
+  }
+
+  async close(): Promise<void> {
+    await this.browser?.close();
+    await this.projector.release().catch(() => {});
+    await (this.services as unknown as { close?: () => Promise<void> }).close?.().catch(() => {});
+    await (this.db as unknown as { close?: () => Promise<void> }).close?.().catch(() => {});
+  }
+}
+
+/**
+ * The durable worker: runs discovery jobs (AppPort Services owns the queue, leases and
+ * retry backoff), keeps the index projection current, honours rebuild requests, and
+ * writes a heartbeat. Any number may run: job leases and the index writer lease keep
+ * work single-owner.
+ */
+export class SearchWorker {
+  readonly #rt: SearchRuntime;
+  readonly #id: string;
+  readonly #concurrency: number;
+  readonly #pollMs: number;
+  #running = false;
+  #loop: Promise<void> | null = null;
+  #wake: (() => void) | null = null;
+  readonly #inflight = new Set<Promise<unknown>>();
+  readonly #busyHosts = new Set<string>();
+  readonly #startedAt = new Date().toISOString();
+
+  constructor(rt: SearchRuntime, options: { concurrency?: number; pollMs?: number } = {}) {
+    this.#rt = rt;
+    this.#id = `worker-${rt.instanceId}`;
+    this.#concurrency = options.concurrency ?? rt.config.worker.concurrency;
+    this.#pollMs = options.pollMs ?? rt.config.worker.pollMs;
+  }
+
+  get id(): string {
+    return this.#id;
+  }
+
+  start(): void {
+    if (this.#running) return;
+    this.#running = true;
+    this.#rt.log("worker.started", { worker: this.#id, concurrency: this.#concurrency });
+    this.#loop = this.#run();
+  }
+
+  /** Stop taking work, let running jobs finish (bounded), release the index lease. */
+  async stop(timeoutMs = 20_000): Promise<void> {
+    if (!this.#running) return;
+    this.#running = false;
+    this.#wake?.();
+    await this.#loop;
+    await Promise.race([Promise.allSettled([...this.#inflight]), new Promise((r) => setTimeout(r, timeoutMs))]);
+    await this.#rt.projector.release().catch(() => {});
+    await this.#rt.db.collection(WORKERS).delete(this.#id).catch(() => {});
+    this.#rt.log("worker.stopped", { worker: this.#id, unfinished: this.#inflight.size });
+  }
+
+  /** One pass: heartbeat, rebuild requests, jobs, index projection. Exposed for tests. */
+  async tick(): Promise<void> {
+    const rt = this.#rt;
+    const now = new Date().toISOString();
+    await rt.db.collection(WORKERS).insert({ id: this.#id, at: now, startedAt: this.#startedAt, pid: process.pid } as never, this.#id);
+    const request = await rt.db.collection(REQUESTS).get("rebuild");
+    if (request && (await rt.projector.acquire())) {
+      await rt.db.collection(REQUESTS).delete("rebuild");
+      void rt.projector.rebuild().catch((e) => rt.log("index.rebuild.error", { message: (e as Error).message }));
+    }
+    for (const run of await rt.discovery.runningRuns(50)) {
+      const due = await rt.discovery.jobs.listDueJobs(run.jobTenant);
+      for (const job of due) {
+        if (this.#inflight.size >= this.#concurrency || !this.#running) break;
+        const host = (job.payload as { host?: string }).host ?? "";
+        if (this.#busyHosts.has(host)) continue;
+        this.#busyHosts.add(host);
+        const p = rt.discovery.jobs
+          .executeJob(run.jobTenant, job.id, this.#id)
+          .catch((e) => rt.log("worker.job-error", { job: job.id, message: (e as Error).message.slice(0, 300) }))
+          .finally(() => {
+            this.#busyHosts.delete(host);
+            this.#inflight.delete(p);
+            this.#wake?.();
+          });
+        this.#inflight.add(p);
+      }
+      if (!due.length && (await rt.discovery.completeIfSettled(run.id))) rt.log("discovery.run.completed", { run: run.id });
+    }
+    try {
+      await rt.projector.tick();
+    } catch (e) {
+      rt.log("index.projection.error", { message: (e as Error).message.slice(0, 300) });
+    }
+  }
+
+  async #run(): Promise<void> {
+    while (this.#running) {
+      try {
+        await this.tick();
+      } catch (e) {
+        this.#rt.log("worker.tick-error", { message: (e as Error).message.slice(0, 300) });
+      }
+      if (!this.#running) break;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, this.#pollMs);
+        this.#wake = () => {
+          clearTimeout(t);
+          resolve();
+        };
+      });
+      this.#wake = null;
+    }
+  }
+}
