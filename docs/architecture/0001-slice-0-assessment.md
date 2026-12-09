@@ -15,7 +15,7 @@ Everything in this document is labelled as one of:
 |---|---|---|
 | `rkendel1/appport` (protocol, core, sdk, mcp, authorization, integration, schema, server, client, transports, testing) | `c34f85c` | cloned, READMEs + spec + schemas read |
 | `rkendel1/appport-services` (`@appport/services`, `@appport/runtime`) | `2b4e201` | cloned, README + docs read |
-| `@feltdb/core` | 0.26.0 (npm) | tarball read; behaviour probed on Node 22 (memory + file runtimes) |
+| `@feltdb/core` | 0.26.0 (npm) | tarball read; behaviour first probed on Node 22 (memory + file runtimes); all later work runs on Node 24, the required minimum |
 | npm `@appport/*` listing | 2026-12-09 | 36 packages listed, descriptions read |
 | `rkendel1/agent-search` (this repo) | empty | — |
 
@@ -91,7 +91,7 @@ Both are just **sources of observations** into the same ledger; neither owns a r
 - Publishers get a `publisher-ref` identifier so they can update a resource without relying on our crawler, and an ownership verification record (§8) once proven.
 - Conflicting claims are **kept side by side**; the read view shows all of them, and only *display* selection is deterministic (precedence: ownership-verified publisher declaration > observed > other declared > extracted; then most recent).
 
-## 6. Q5 — Normalising A2A, MCP, OpenAPI, AppPort and machine-readable sites **[designed]**
+## 6. Q5 — Normalising A2A, MCP, OpenAPI, AppPort and machine-readable sites **[implemented in Slice 2, except MCP probing; see 0002]**
 
 One adapter per protocol; each emits `ObservationInput` (the Slice 1 contract) and stores the original document's hash (and the document itself where retention rights allow). No new protocol is invented.
 
@@ -237,8 +237,14 @@ Out of v1: open-web recall (until D2), Tor (D7), private sources, Python SDK, bi
 | Lifecycle: retire / suspend / reactivate / explicit merge, append-only events | **implemented + tested** |
 | Durable file-backed ledger survives reopen | **implemented + tested** |
 | Visibility scopes enforced inside every ledger query | **implemented + tested** |
-| Publisher records | **implemented (record + `publisher-ref` identifiers); ownership proof flow designed (Slice 3)** |
-| Search projection, adapters, API, SDKs, fetcher, Tor, billing | **designed only** |
+| Publisher records, registration ownership guard, API-key authentication (AppPort Services), opt-in ownership challenge | **implemented + tested (Slice 2)** |
+| Safe retrieval (`@appport/search-retrieval`): SSRF, DNS rebinding, redirects, limits, conditional GET | **implemented + tested (Slice 2)** |
+| Protocol adapters: A2A, MCP Registry / server.json, OpenAPI 3.x, AppPort (via `@appport/client`), llms.txt, api-catalog, HTML/JSON-LD | **implemented + tested (Slice 2); verification levels in 0002 §3** |
+| Discovery runs on AppPort Services Jobs: budgets, robots.txt, idempotent retries, dead letters | **implemented + tested (Slice 2)** |
+| Network adapter boundary (web / tor / private) | **web implemented; Tor and private refused (see 0002 §7)** |
+| Search index, search API, SDKs, MCP probing, billing | **designed only (Slice 3+)** |
+
+Slice 2 is documented in [`0002-slice-2-discovery-pipeline.md`](0002-slice-2-discovery-pipeline.md).
 
 ### Known limitations of the Slice 1 implementation
 
@@ -249,6 +255,6 @@ Out of v1: open-web recall (until D2), Tor (D7), private sources, Python SDK, bi
 - **`lastObservedAt` is derived** from observations in the view, not stored: attaching an observation never writes the resource row, so
   concurrent ingests of one resource do not contend (a stored field made 12 concurrent attaches exhaust retries in testing).
 - **Ownership verification target convention**: an `ownership` verification's `target` is the source key it proves (`publisher:<id>`).
-  The proof flow itself (DNS TXT / `.well-known` token) is Slice 3.
-- Tested on Node 22 with `@feltdb/core` 0.26.0, whose README states Node 24+. Memory and file runtimes behaved correctly here; production
-  should run Node 24 as FeltDB documents.
+  The `.well-known` token proof flow was implemented in Slice 2; DNS TXT proof is not implemented.
+- **Node 24 is the minimum** (required by `@feltdb/core`), enforced by `engines`, `engine-strict`, `.nvmrc` and CI. An early Slice 1 run on
+  Node 22 passed, but that is not a compatibility claim and Node 22 is not supported.

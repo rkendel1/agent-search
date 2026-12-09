@@ -29,6 +29,12 @@ export interface EvidenceSummary {
   /** Source keys whose ownership of the resource is currently verified (ownership target = source key). */
   verifiedOwners: string[];
   dimensions: Record<VerificationDimension, DimensionSummary>;
+  /**
+   * Whether the resource's descriptor (Agent Card, OpenAPI document, manifest...) was
+   * retrievable at the latest attempt, from observed `retrieval` statements. Not verification.
+   */
+  descriptor: "available" | "unavailable" | "unknown";
+  /** Endpoint verification decides when present; otherwise the descriptor's retrievability. */
   availability: "available" | "unavailable" | "unknown";
   status: ResourceStatus;
   labels: string[];
@@ -82,10 +88,17 @@ export function summarizeEvidence(input: {
     .map(([target]) => target)
     .sort();
 
+  // Latest observed retrieval of the descriptor, from any source.
+  const retrievals = input.statements
+    .filter((s) => s.predicate === "retrieval" && s.basis === "observed" && !s.retracted && s.value && typeof s.value === "object")
+    .sort((a, b) => a.observedAt.localeCompare(b.observedAt) || a.id.localeCompare(b.id));
+  const lastRetrieval = retrievals.at(-1)?.value as { ok?: unknown } | undefined;
+  const descriptor: EvidenceSummary["descriptor"] = !lastRetrieval ? "unknown" : lastRetrieval.ok === true ? "available" : "unavailable";
+
   const endpointStates = Object.values(dimensions.endpoint.targets);
   const availability: EvidenceSummary["availability"] =
     endpointStates.length === 0
-      ? "unknown"
+      ? descriptor
       : endpointStates.some((t) => t.state === "verified")
         ? "available"
         : endpointStates.every((t) => t.state === "failed")
@@ -103,5 +116,5 @@ export function summarizeEvidence(input: {
   if (input.status === "suspended") labels.push("suspended");
   if (input.status === "retired") labels.push("retired");
 
-  return { declared: declaredBy.length > 0, declaredBy, verifiedOwners, dimensions, availability, status: input.status, labels };
+  return { declared: declaredBy.length > 0, declaredBy, verifiedOwners, dimensions, descriptor, availability, status: input.status, labels };
 }

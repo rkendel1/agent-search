@@ -85,6 +85,16 @@ export function normalizeIdentifier(input: IdentifierInput): IdentifierInput {
     }
   }
   switch (scheme) {
+    case "capability-ref": {
+      const hash = input.value.indexOf("#");
+      if (hash < 0 || hash === input.value.length - 1) throw new InvalidIdentifierError(input, "a capability-ref needs a #fragment");
+      try {
+        return { scheme, value: `${normalizeUrl(input.value.slice(0, hash))}#${input.value.slice(hash + 1)}` };
+      } catch (error) {
+        if (error instanceof InvalidIdentifierError) throw new InvalidIdentifierError(input, error.message);
+        throw error;
+      }
+    }
     case "appport-origin":
       return { scheme, value: normalizeOrigin(input.value) };
     case "hostname":

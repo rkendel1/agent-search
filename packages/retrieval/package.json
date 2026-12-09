@@ -1,0 +1,22 @@
+{
+  "name": "@appport/search-retrieval",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated, bounded retrieval of explicitly supplied public URLs behind a network-adapter boundary: SSRF protection, connection-time destination pinning, redirect revalidation, size and decompression limits, conditional retrieval and content hashing. Executes nothing.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": { "types": "./dist/src/index.d.ts", "import": "./dist/src/index.js" }
+  },
+  "files": ["dist/src"],
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-concurrency=1 dist/test/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": { "node": ">=24" }
+}

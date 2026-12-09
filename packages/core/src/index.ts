@@ -16,6 +16,7 @@ export {
   type DuplicateCandidate,
   type LedgerErrorCode,
   type LedgerOptions,
+  type ObserveOptions,
   type ObserveResult,
   type ResourceView,
 } from "./ledger.js";

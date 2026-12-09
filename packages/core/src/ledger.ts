@@ -19,6 +19,7 @@ import {
   type ObservationRecord,
   type PublisherInput,
   type PublisherRecord,
+  type RegistrationRecord,
   type RelationshipKind,
   type RelationshipRecord,
   type ResourceRecord,
@@ -37,7 +38,7 @@ type Tx = AtomicTransactionScope;
 type Stored<T> = T & { __version?: number };
 type Where = { field: string; eq?: unknown; in?: readonly unknown[]; lte?: unknown };
 
-export type LedgerErrorCode = "NOT_FOUND" | "INVALID_INPUT" | "CONFLICT" | "TOO_LARGE";
+export type LedgerErrorCode = "NOT_FOUND" | "INVALID_INPUT" | "CONFLICT" | "TOO_LARGE" | "FORBIDDEN";
 
 export class LedgerError extends Error {
   constructor(
@@ -60,6 +61,7 @@ const C = {
   events: "lifecycle_events",
   publishers: "publishers",
   candidates: "duplicate_candidates",
+  registrations: "registrations",
 } as const;
 
 /** Hard cap on records read for one resource view. Exceeding it is an error, never a silent truncation. */
@@ -81,6 +83,16 @@ export interface DuplicateCandidate {
   reason: { scheme: string; value: string };
 }
 
+export interface ObserveOptions {
+  /** Record only if the identifiers resolve to an existing resource; otherwise throw NOT_FOUND and write nothing. */
+  requireExisting?: boolean;
+  /**
+   * Publishing guard: the resource must be unregistered (and becomes registered to this
+   * publisher) or already registered to it. Otherwise FORBIDDEN and nothing is written.
+   */
+  registrant?: string;
+}
+
 export interface ObserveResult {
   observationId: string;
   outcome: ObservationRecord["outcome"];
@@ -88,6 +100,8 @@ export interface ObserveResult {
   conflictCandidates?: string[];
   /** True when an idempotency key matched an earlier observation and nothing was written. */
   replayed: boolean;
+  /** True when this observation created the publisher registration. */
+  registered?: boolean;
   duplicateCandidates: DuplicateCandidate[];
   relationships: { kind: RelationshipKind; to: string; targetCreated: boolean }[];
   unresolvedRelationships: { kind: RelationshipKind; candidates: string[] }[];
@@ -283,7 +297,7 @@ export class ResourceLedger {
    * identity conflict: the observation is kept, nothing is attached, the
    * candidates are reported. Weak identifiers only produce duplicate candidates.
    */
-  async observe(input: ObservationInput): Promise<ObserveResult> {
+  async observe(input: ObservationInput, options: ObserveOptions = {}): Promise<ObserveResult> {
     this.#validate(input);
     let identifiers: IdentifierInput[];
     try {
@@ -305,7 +319,7 @@ export class ResourceLedger {
         if (prior) return this.#replay(prior);
       }
       try {
-        return await this.#observeOnce(input, identifiers, sourceKey, observationId);
+        return await this.#observeOnce(input, identifiers, sourceKey, observationId, options);
       } catch (error) {
         // A concurrent writer claimed an identifier or changed a record we read: resolve again.
         if (isPrecondition(error) && attempt < MAX_ATTEMPTS) {
@@ -356,11 +370,15 @@ export class ResourceLedger {
     identifiers: IdentifierInput[],
     sourceKey: string,
     observationId: string,
+    options: ObserveOptions,
   ): Promise<ObserveResult> {
     const now = this.#now().toISOString();
     const scopeKey = scopeKeyOf(input.visibility);
     const type = input.resourceType;
     const main = await this.#resolve(scopeKey, type, identifiers);
+    if (options.requireExisting && main.resources.length === 0) {
+      throw new LedgerError("NOT_FOUND", "no existing resource matches these identifiers; nothing was recorded");
+    }
 
     const writes: ((tx: Tx) => void)[] = [];
     const fence = (records: Stored<{ id: string }>[], collection: string) => {
@@ -400,6 +418,8 @@ export class ResourceLedger {
       statements: input.statements ?? [],
       retracts: input.retracts ?? [],
       relationships: input.relationships ?? [],
+      ...(input.protocol ? { protocol: input.protocol } : {}),
+      ...(input.discovery ? { discovery: input.discovery } : {}),
     };
 
     if (main.resources.length > 1) {
@@ -467,6 +487,22 @@ export class ResourceLedger {
     }
     stageClaims(resourceId, type, main.unclaimed);
     observation.resourceId = resourceId;
+
+    // Registration guard: only the registering publisher may publish into a registered
+    // resource. Checked and claimed atomically with the observation itself.
+    if (options.registrant) {
+      const existing = main.resources.length === 0 ? null : await this.#get<RegistrationRecord>(C.registrations, resourceId);
+      if (existing && existing.publisherId !== options.registrant) {
+        throw new LedgerError("FORBIDDEN", "this resource is registered by another publisher; nothing was recorded");
+      }
+      if (existing) {
+        writes.push((tx) => tx.require({ collection: C.registrations, id: resourceId, ifVersion: existing.__version } as never));
+      } else {
+        const reg: RegistrationRecord = { id: resourceId, resourceId, publisherId: options.registrant, scopeKey, registeredAt: now, observationId };
+        writes.push((tx) => tx.collection(C.registrations).set(resourceId, reg, { requireAbsent: true } as never));
+        result.registered = true;
+      }
+    }
 
     // Statements and retractions.
     (input.statements ?? []).forEach((s, i) => {
@@ -596,21 +632,31 @@ export class ResourceLedger {
   // ---------------------------------------------------------------- verification
 
   /** Append a verification record. Never replaces earlier records. */
-  async recordVerification(input: VerificationInput, viewer: Viewer): Promise<VerificationRecord> {
+  async recordVerification(input: VerificationInput, viewer: Viewer, options: { idempotencyKey?: string } = {}): Promise<VerificationRecord> {
     if (!VERIFICATION_DIMENSIONS.includes(input.dimension)) throw new LedgerError("INVALID_INPUT", "unknown dimension");
     if (!["verified", "failed", "unverifiable"].includes(input.outcome)) throw new LedgerError("INVALID_INPUT", "unknown outcome");
     if (!input.method || !input.evidence?.kind) throw new LedgerError("INVALID_INPUT", "method and evidence.kind are required");
     assertIso(input.checkedAt, "checkedAt");
     if (input.expiresAt) assertIso(input.expiresAt, "expiresAt");
     const { resource } = await this.#visibleResource(input.resourceId, viewer);
+    const id = options.idempotencyKey ? `ver_${digest([resource.id, options.idempotencyKey])}` : newId("ver", this.#now());
+    if (options.idempotencyKey) {
+      const prior = strip(await this.#get<VerificationRecord>(C.verifications, id));
+      if (prior) return prior;
+    }
     const record: VerificationRecord = {
       ...input,
       resourceId: resource.id,
-      id: newId("ver", this.#now()),
+      id,
       scopeKey: resource.scopeKey,
       recordedAt: this.#now().toISOString(),
     };
-    await this.db.collection(C.verifications).insert(record, record.id, { requireAbsent: true });
+    try {
+      await this.db.collection(C.verifications).insert(record, record.id, { requireAbsent: true });
+    } catch (error) {
+      if (options.idempotencyKey && isPrecondition(error)) return strip(await this.#get<VerificationRecord>(C.verifications, id))!;
+      throw error;
+    }
     return record;
   }
 
@@ -624,8 +670,13 @@ export class ResourceLedger {
     allowedFrom: ResourceStatus[],
     actor: string,
     reason?: string,
+    registrant?: string,
   ): Promise<ResourceRecord> {
     const { resource } = await this.#visibleResource(resourceId, viewer);
+    const registration = registrant ? await this.#get<RegistrationRecord>(C.registrations, resource.id) : null;
+    if (registrant && registration?.publisherId !== registrant) {
+      throw new LedgerError("FORBIDDEN", "only the registering publisher may change this resource");
+    }
     if (!allowedFrom.includes(resource.status)) {
       throw new LedgerError("CONFLICT", `cannot move a ${resource.status} resource to ${to}`);
     }
@@ -633,6 +684,7 @@ export class ResourceLedger {
     const next: ResourceRecord = { ...strip(resource)!, status: to, updatedAt: now };
     const event = this.#event(resource.id, kind, resource.status, to, actor, now, resource.scopeKey, reason ? { reason } : {});
     await this.db.transaction(async (tx) => {
+      if (registration) tx.require({ collection: C.registrations, id: resource.id, ifVersion: registration.__version } as never);
       tx.collection(C.resources).set(resource.id, next, { ifVersion: resource.__version } as never);
       tx.collection(C.events).set(event.id, event, { requireAbsent: true } as never);
     });
@@ -640,8 +692,8 @@ export class ResourceLedger {
   }
 
   /** Retire: no longer offered by its publisher. Identifiers stay claimed so it is not recreated by a crawl. */
-  retire(resourceId: string, viewer: Viewer, actor: string, reason?: string) {
-    return this.#transition(resourceId, viewer, "retired", "retired", ["active", "suspended"], actor, reason);
+  retire(resourceId: string, viewer: Viewer, actor: string, reason?: string, options: { registrant?: string } = {}) {
+    return this.#transition(resourceId, viewer, "retired", "retired", ["active", "suspended"], actor, reason, options.registrant);
   }
 
   /** Suspend: withheld by an operator (e.g. reported as malicious). */
@@ -649,8 +701,10 @@ export class ResourceLedger {
     return this.#transition(resourceId, viewer, "suspended", "suspended", ["active", "retired"], actor, reason);
   }
 
-  reactivate(resourceId: string, viewer: Viewer, actor: string, reason?: string) {
-    return this.#transition(resourceId, viewer, "active", "reactivated", ["retired", "suspended"], actor, reason);
+  /** A publisher (registrant) may reactivate only what it retired; suspended resources need an operator. */
+  reactivate(resourceId: string, viewer: Viewer, actor: string, reason?: string, options: { registrant?: string } = {}) {
+    const from: ResourceStatus[] = options.registrant ? ["retired"] : ["retired", "suspended"];
+    return this.#transition(resourceId, viewer, "active", "reactivated", from, actor, reason, options.registrant);
   }
 
   /**
@@ -668,8 +722,21 @@ export class ResourceLedger {
       { field: "resourceId", in: [loser.id, ...loser.aliases] },
       { field: "scopeKey", eq: loser.scopeKey },
     ]);
+    const [loserReg, winnerReg] = await Promise.all([
+      this.#get<RegistrationRecord>(C.registrations, loser.id),
+      this.#get<RegistrationRecord>(C.registrations, winner.id),
+    ]);
+    if (loserReg && winnerReg && loserReg.publisherId !== winnerReg.publisherId) {
+      throw new LedgerError("CONFLICT", "both resources are registered by different publishers; resolve ownership first");
+    }
     const now = this.#now().toISOString();
     await this.db.transaction(async (tx) => {
+      if (loserReg && !winnerReg) {
+        // The registration follows the identity.
+        tx.collection(C.registrations).set(winner.id, { ...strip(loserReg)!, id: winner.id, resourceId: winner.id }, { requireAbsent: true } as never);
+      } else if (winnerReg) {
+        tx.require({ collection: C.registrations, id: winner.id, ifVersion: winnerReg.__version } as never);
+      }
       tx.collection(C.resources).set(
         loser.id,
         { ...strip(loser)!, status: "merged", mergedInto: winner.id, updatedAt: now },
@@ -752,7 +819,24 @@ export class ResourceLedger {
       display[predicate] = list[0]!.value;
     }
 
+    // Current relationships. Outgoing: those asserted by each (source, adapter)'s latest
+    // observation of this resource, so a skill dropped from a card stops being current.
+    // Incoming: the latest assertion per (kind, from, source). Every record stays in history.
     const rel = (r: RelationshipRecord) => r.observedAt <= asOf;
+    const latestObservation = new Map<string, ObservationRecord>();
+    for (const o of observations.filter(inTime).sort(byObserved)) {
+      latestObservation.set(`${sourceKeyOf(o.source)}\u0000${o.source.adapter ?? ""}`, o);
+    }
+    const currentObservationIds = new Set([...latestObservation.values()].map((o) => o.id));
+    const observationById = new Map(observations.map((o) => [o.id, o]));
+    const currentOutgoing = new Map<string, RelationshipRecord>();
+    for (const r of outgoing.filter(rel).sort(byObserved)) {
+      const own = observationById.get(r.observationId);
+      if (own && !currentObservationIds.has(own.id)) continue;
+      currentOutgoing.set(`${r.kind}\u0000${r.to}\u0000${r.sourceKey}`, r);
+    }
+    const currentIncoming = new Map<string, RelationshipRecord>();
+    for (const r of incoming.filter(rel).sort(byObserved)) currentIncoming.set(`${r.kind}\u0000${r.from}\u0000${r.sourceKey}`, r);
     return {
       resource: strip(resource)!,
       ...(lastObservedAt ? { lastObservedAt } : {}),
@@ -763,12 +847,18 @@ export class ResourceLedger {
       claims,
       display,
       relationships: {
-        outgoing: outgoing.filter(rel).map(({ kind, to, basis, sourceKey, observedAt, observationId }) => ({ kind, to, basis, sourceKey, observedAt, observationId })),
-        incoming: incoming.filter(rel).map(({ kind, from, basis, sourceKey, observedAt, observationId }) => ({ kind, from, basis, sourceKey, observedAt, observationId })),
+        outgoing: [...currentOutgoing.values()].map(({ kind, to, basis, sourceKey, observedAt, observationId }) => ({ kind, to, basis, sourceKey, observedAt, observationId })),
+        incoming: [...currentIncoming.values()].map(({ kind, from, basis, sourceKey, observedAt, observationId }) => ({ kind, from, basis, sourceKey, observedAt, observationId })),
       },
       evidence,
       asOf,
     };
+  }
+
+  /** The publisher registration of a resource (following merges), or null. */
+  async getRegistration(resourceId: string, viewer: Viewer): Promise<RegistrationRecord | null> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    return strip(await this.#get<RegistrationRecord>(C.registrations, resource.id));
   }
 
   /** Every observation recorded for a resource (and resources merged into it), oldest first. */
@@ -801,7 +891,7 @@ export class ResourceLedger {
   }
 }
 
-function byObserved(a: StatementRecord, b: StatementRecord): number {
+function byObserved(a: { observedAt: string; id: string }, b: { observedAt: string; id: string }): number {
   return a.observedAt.localeCompare(b.observedAt) || a.id.localeCompare(b.id);
 }
 

@@ -1,0 +1,113 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LedgerError } from "../src/index.js";
+import { PUBLIC, agentObservation, memoryLedger, publisher } from "./helpers.js";
+
+test("requireExisting records nothing when no resource matches", async () => {
+  const ledger = memoryLedger();
+  await assert.rejects(
+    ledger.observe(agentObservation({ basis: "observed", statements: [{ predicate: "retrieval", value: { ok: false } }] }), { requireExisting: true }),
+    (e: LedgerError) => e.code === "NOT_FOUND",
+  );
+  assert.equal(
+    await ledger.findByIdentifier(PUBLIC, "agent", { scheme: "a2a-agent-card", value: "https://travel.example.com/.well-known/agent-card.json" }),
+    null,
+  );
+});
+
+test("descriptor availability follows the latest observed retrieval, without implying verification", async () => {
+  const ledger = memoryLedger();
+  const r = await ledger.observe(agentObservation());
+  const probe = { kind: "crawler" as const, id: "web-crawler", adapter: "retrieval", adapterVersion: "1" };
+  await ledger.observe(
+    agentObservation({ source: probe, basis: "observed", observedAt: "2026-12-02T00:00:00.000Z", statements: [{ predicate: "retrieval", value: { ok: true, status: 200 } }] }),
+    { requireExisting: true },
+  );
+  let view = await ledger.describe(r.resourceId!, PUBLIC);
+  assert.equal(view.evidence.descriptor, "available");
+  assert.ok(view.evidence.labels.includes("unverified"));
+  await ledger.observe(
+    agentObservation({ source: probe, basis: "observed", observedAt: "2026-12-03T00:00:00.000Z", statements: [{ predicate: "retrieval", value: { ok: false, category: "not-found", status: 404 } }] }),
+    { requireExisting: true },
+  );
+  view = await ledger.describe(r.resourceId!, PUBLIC);
+  assert.equal(view.evidence.descriptor, "unavailable");
+  assert.ok(view.evidence.labels.includes("unavailable"));
+  // The earlier declaration is still there.
+  assert.equal(view.display.name, "Travel Research Agent");
+});
+
+test("registration: the first publisher registers; another publisher is refused and nothing is written", async () => {
+  const ledger = memoryLedger();
+  const a = await ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a" });
+  assert.equal(a.registered, true);
+  assert.equal((await ledger.getRegistration(a.resourceId!, PUBLIC))!.publisherId, "pub_a");
+
+  await assert.rejects(
+    ledger.observe(agentObservation({ source: publisher("pub_b"), statements: [{ predicate: "description", value: "hijacked" }] }), { registrant: "pub_b" }),
+    (e: LedgerError) => e.code === "FORBIDDEN",
+  );
+  const view = await ledger.describe(a.resourceId!, PUBLIC);
+  assert.ok(!JSON.stringify(view.claims).includes("hijacked"));
+  assert.equal((await ledger.history(a.resourceId!, PUBLIC)).observations.length, 1);
+
+  // The registrant may update; another publisher may not retire.
+  const upd = await ledger.observe(agentObservation({ source: publisher("pub_a"), observedAt: "2026-12-02T00:00:00.000Z" }), { registrant: "pub_a" });
+  assert.equal(upd.outcome, "attached");
+  await assert.rejects(ledger.retire(a.resourceId!, PUBLIC, "publisher:pub_b", "x", { registrant: "pub_b" }), (e: LedgerError) => e.code === "FORBIDDEN");
+  await ledger.retire(a.resourceId!, PUBLIC, "publisher:pub_a", "discontinued", { registrant: "pub_a" });
+});
+
+test("registration of a crawled resource: the first registrant claims it; crawled history stays", async () => {
+  const ledger = memoryLedger();
+  const crawled = await ledger.observe(agentObservation());
+  const reg = await ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a" });
+  assert.equal(reg.resourceId, crawled.resourceId);
+  assert.equal(reg.registered, true);
+  assert.equal((await ledger.history(crawled.resourceId!, PUBLIC)).observations.length, 2);
+});
+
+test("concurrent registrations by two publishers: exactly one wins", async () => {
+  for (let round = 0; round < 5; round++) {
+    const ledger = memoryLedger();
+    const results = await Promise.allSettled(
+      ["pub_a", "pub_b", "pub_a", "pub_b"].map((p) => ledger.observe(agentObservation({ source: publisher(p) }), { registrant: p })),
+    );
+    const ok = results.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<{ resourceId?: string }>).value);
+    const owner = (await ledger.getRegistration(ok[0]!.resourceId!, PUBLIC))!.publisherId;
+    for (const r of results) {
+      if (r.status === "rejected") assert.equal((r.reason as LedgerError).code, "FORBIDDEN");
+    }
+    const { observations } = await ledger.history(ok[0]!.resourceId!, PUBLIC);
+    assert.ok(observations.every((o) => o.source.id === owner), "only the winning publisher's observations were recorded");
+  }
+});
+
+test("merging resources registered by different publishers is refused", async () => {
+  const ledger = memoryLedger();
+  const a = await ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a" });
+  const b = await ledger.observe(
+    agentObservation({ source: publisher("pub_b"), identifiers: [{ scheme: "a2a-agent-card", value: "https://other.example/card.json" }] }),
+    { registrant: "pub_b" },
+  );
+  await assert.rejects(ledger.merge(b.resourceId!, a.resourceId!, PUBLIC, "op"), (e: LedgerError) => e.code === "CONFLICT");
+});
+
+test("verification with an idempotency key is recorded once", async () => {
+  const ledger = memoryLedger();
+  const r = await ledger.observe(agentObservation());
+  const v = {
+    resourceId: r.resourceId!,
+    dimension: "protocol" as const,
+    target: "appport/1",
+    outcome: "verified" as const,
+    method: "test",
+    verifier: publisher("x"),
+    checkedAt: "2026-12-01T00:00:00.000Z",
+    evidence: { kind: "test" },
+  };
+  const [a, b] = await Promise.all([ledger.recordVerification(v, PUBLIC, { idempotencyKey: "k" }), ledger.recordVerification(v, PUBLIC, { idempotencyKey: "k" })]);
+  assert.equal(a.id, b.id);
+  const view = await ledger.describe(r.resourceId!, PUBLIC);
+  assert.equal(Object.keys(view.evidence.dimensions.protocol.targets).length, 1);
+});

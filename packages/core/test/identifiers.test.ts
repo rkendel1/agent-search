@@ -47,3 +47,13 @@ test("ids minted in the same millisecond sort in creation order", async () => {
   const later = newId("evt", new Date("2026-11-30T00:00:00.000Z"));
   assert.ok(later > ids.at(-1)!);
 });
+
+test("capability-ref keeps the fragment as identity and normalizes the document URL", () => {
+  const a = normalizeIdentifier({ scheme: "capability-ref", value: "HTTPS://Agents.Example.com:443/card.json#a2a-skill=research" });
+  const b = normalizeIdentifier({ scheme: "capability-ref", value: "https://agents.example.com/card.json#a2a-skill=book" });
+  assert.equal(a.value, "https://agents.example.com/card.json#a2a-skill=research");
+  assert.notEqual(identifierKey("public", "capability", a), identifierKey("public", "capability", b));
+  assert.ok(isStrong("capability-ref"));
+  assert.throws(() => normalizeIdentifier({ scheme: "capability-ref", value: "https://agents.example.com/card.json" }), InvalidIdentifierError);
+  assert.throws(() => normalizeIdentifier({ scheme: "capability-ref", value: "ftp://x/#y" }), InvalidIdentifierError);
+});

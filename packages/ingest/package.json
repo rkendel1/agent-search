@@ -1,0 +1,43 @@
+{
+  "name": "@appport/search-ingest",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AppPort Search discovery and ingestion: protocol adapters (AppPort, A2A, MCP Registry, OpenAPI, llms.txt, API catalog, HTML/JSON-LD), bounded discovery rules, durable ingestion jobs on AppPort Services, and publisher registration. Discovers and describes; never invokes.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist/src"
+  ],
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-concurrency=1 dist/test/*.test.js",
+    "test:live": "npm run build && APPPORT_SEARCH_LIVE=1 node --test --test-concurrency=1 dist/test/live/*.test.js"
+  },
+  "dependencies": {
+    "@appport/client": "1.2.0",
+    "@appport/search-core": "0.1.0",
+    "@appport/search-retrieval": "0.1.0",
+    "@appport/services": "0.23.0",
+    "@feltdb/core": "0.26.0",
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@appport/authorization": "1.4.0",
+    "@appport/core": "1.14.0",
+    "@appport/protocol": "1.8.0",
+    "@appport/schema": "1.2.2",
+    "@appport/server": "1.5.1",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

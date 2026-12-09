@@ -3,10 +3,17 @@
   "private": true,
   "description": "AppPort Search: universal, evidence-backed discovery of information, agents, capabilities and services.",
   "license": "Apache-2.0",
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/core",
+    "packages/retrieval",
+    "packages/ingest"
+  ],
   "scripts": {
     "build": "npm run build --workspaces",
-    "test": "npm test --workspaces"
+    "test": "npm test --workspaces",
+    "test:live": "npm run test:live -w @appport/search-ingest"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=24"
+  }
 }

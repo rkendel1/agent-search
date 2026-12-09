@@ -48,6 +48,14 @@ export const STRONG_SCHEMES = [
   "did",
   "doi",
   "publisher-ref",
+  /** A server name in the official MCP Registry, e.g. "io.github.example/weather". */
+  "mcp-registry-name",
+  /**
+   * A capability declared inside a machine-readable document: the document URL plus a
+   * fragment naming it, e.g. ".../agent-card.json#a2a-skill=research". Unlike `url`, the
+   * fragment is part of the identity.
+   */
+  "capability-ref",
 ] as const;
 export const WEAK_SCHEMES = ["hostname", "name"] as const;
 export type StrongScheme = (typeof STRONG_SCHEMES)[number];
@@ -181,6 +189,30 @@ export interface ObservationInput {
    * result and writes nothing.
    */
   idempotencyKey?: string;
+  /** The protocol and version of the parsed document, when it has one. */
+  protocol?: { name: string; version?: string };
+  /** How this observation was reached by discovery, when it was. */
+  discovery?: DiscoveryProvenance;
+}
+
+export interface DiscoveryProvenance {
+  runId?: string;
+  taskId?: string;
+  /** The discovery rule that produced the retrieval, e.g. "origin-probe:a2a". */
+  rule?: string;
+  depth?: number;
+  /** The URL whose content led to this retrieval. */
+  discoveredFrom?: string;
+}
+
+export interface RegistrationRecord {
+  /** Equal to resourceId: one registration per resource. */
+  id: string;
+  resourceId: string;
+  publisherId: string;
+  scopeKey: string;
+  registeredAt: string;
+  observationId: string;
 }
 
 export type ObservationOutcome = "created" | "attached" | "conflict";
@@ -209,6 +241,8 @@ export interface ObservationRecord {
   statements: StatementInput[];
   retracts: string[];
   relationships: RelationshipInput[];
+  protocol?: { name: string; version?: string };
+  discovery?: DiscoveryProvenance;
 }
 
 export interface StatementRecord {
@@ -281,6 +315,8 @@ export interface PublisherInput {
   name: string;
   visibility: Visibility;
   contact?: string;
+  /** The account that authenticates as this publisher (e.g. an AppPort Services tenant id). */
+  accountRef?: string;
 }
 
 export interface PublisherRecord extends PublisherInput {
