@@ -2,18 +2,25 @@
 
 Universal, evidence-backed discovery of information, agents, capabilities and services, for software and agents.
 
-**Status: Slice 2 of 8.** What exists today:
-- the resource ledger;
-- a safe retriever;
-- protocol adapters;
-- a bounded discovery pipeline on AppPort Services Jobs;
-- publisher registration.
+**Status: Slice 3 of 8.** `@appport/search` is a standalone, self-hosted search service. It provides:
 
-There is **no search API, index or SDK yet** (Slice 3). Nothing has been deployed or published.
+- REST and AppPort APIs;
+- API keys;
+- a durable worker;
+- an optional isolated browser;
+- a CLI, a TypeScript client and a drop-in search UI.
 
-See [`docs/architecture/0001-slice-0-assessment.md`](docs/architecture/0001-slice-0-assessment.md) for the architecture, the reuse of existing
-`@appport/*` packages and the decisions awaiting approval. See [`docs/architecture/0002-slice-2-discovery-pipeline.md`](docs/architecture/0002-slice-2-discovery-pipeline.md)
-for exactly what Slice 2 implements, what each protocol level means, and its limitations.
+It needs no FeltKit, EVE, Boundry services or model provider. It is not a live web search: it searches what it has recorded, with evidence. Nothing has been deployed or published.
+
+Start here: [`packages/search/README.md`](packages/search/README.md). It covers the quick start, CLI, API and UI.
+
+Architecture:
+
+- [Slice 0 assessment](docs/architecture/0001-slice-0-assessment.md);
+- [Slice 2 discovery pipeline](docs/architecture/0002-slice-2-discovery-pipeline.md);
+- [Slice 3 standalone product and report](docs/architecture/0003-slice-3-standalone-product.md).
+
+Guides: [deployment](docs/guides/deployment.md), [browser security](docs/guides/browser-security.md), [AppPort integration](docs/guides/appport-integration.md). Decision records are in [`docs/adr/`](docs/adr).
 
 ## Packages
 
@@ -21,6 +28,9 @@ for exactly what Slice 2 implements, what each protocol level means, and its lim
 |---|---|
 | [`@appport/search-core`](packages/core) | Resource ledger on FeltDB: durable identity, typed identifiers, observations with provenance, attributed statements, relationships, verification records, publisher registrations, lifecycle, visibility scopes. |
 | [`@appport/search-retrieval`](packages/retrieval) | Safe HTTP(S) retrieval behind a network-adapter boundary: SSRF and DNS-rebinding protection, redirect, size, decompression and content-type limits, conditional requests, structured error categories. |
+| [`@appport/search`](packages/search) | The product: service, worker, CLI, keys and grants, rate limits and usage records, MCP Registry provider, REST + AppPort API, TypeScript client, UI widget. |
+| [`@appport/search-index`](packages/index) | Rebuildable search index projected from the ledger's change journal: generations, visibility partitions, deterministic query, discover, layered evidence. |
+| [`@appport/search-browser`](packages/browser) | Isolated Chromium whose every request is answered by the Retriever. Read-only, bounded, robots-aware. |
 | [`@appport/search-ingest`](packages/ingest) | Pure protocol adapters (A2A, MCP Registry, OpenAPI, AppPort, llms.txt, api-catalog, HTML/JSON-LD), the discovery pipeline (runs, budgets, robots.txt, idempotent jobs, dead letters) and the publishing service. |
 
 All packages are private (unpublished).
@@ -48,6 +58,8 @@ npm ci
 ```bash
 npm test
 ```
+
+The browser and UI tests need Chromium for `playwright-core`. CI runs `npx playwright-core install --with-deps chromium`.
 
 The live suite calls real public endpoints and is never part of `npm test`:
 

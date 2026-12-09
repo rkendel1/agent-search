@@ -1,0 +1,140 @@
+# @appport/search
+
+A standalone, self-hosted search service. It searches what this instance has recorded about agents, MCP servers, APIs and documents, with the evidence behind each result. It offers a REST API, an AppPort API, API keys, a durable worker, a TypeScript client and a drop-in search UI. It can also render a page in an isolated real browser when plain HTTP is not enough.
+
+It runs on its own. It does not need FeltKit, EVE or other Boundry services, and it needs no model provider: search is deterministic.
+
+**It is not a live web search.** Results come only from resources recorded in this instance's ledger by its configured sources: origins you ingest, the MCP Registry, and pages rendered on request. Every response carries a coverage note that says so.
+
+Status: unpublished (`private: true`). The steps below install it from a workspace checkout or from `npm pack` tarballs. Node 24 or later is required (`@feltdb/core` requires it).
+
+## Quick start
+
+```bash
+npm install @appport/search          # from tarballs today: npm install ./appport-search-*.tgz
+```
+
+```bash
+npx appport-search init
+```
+
+`init` creates `./.appport-search/`, which holds the config, a verifier key in `secrets.json` (mode 0600) and the FeltDB data. It builds the empty index and creates two keys:
+
+- a **server key** with every permission. `init` prints it as the line `APPPORT_SEARCH_API_KEY=app_live_…` to add to `.env`;
+- a **browser key** with `search.read` only, limited to the built-in UI's origin.
+
+Each secret is printed once. Search stores only a hash.
+
+```bash
+npx appport-search start             # API + worker, http://127.0.0.1:8787
+```
+
+```bash
+set -a; . ./.env; set +a
+curl -s -X POST http://127.0.0.1:8787/v1/search -H "Authorization: Bearer $APPPORT_SEARCH_API_KEY" \
+  -H "content-type: application/json" -d '{"q":"weather"}'
+```
+
+To put something in it, ingest an origin or the MCP Registry. A running worker executes the ingest:
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/v1/ingest -H "Authorization: Bearer $APPPORT_SEARCH_API_KEY" \
+  -H "content-type: application/json" -d '{"provider":{"id":"mcp-registry","query":"weather"}}'
+```
+
+Or, as the operator, without a key:
+
+```bash
+npx appport-search ingest https://example.com --wait 60
+```
+
+### Search UI in three lines
+
+Create a browser key for your page's origin:
+
+```bash
+npx appport-search key create --name web --origin https://your.site
+```
+
+Then add:
+
+```html
+<div id="search"></div>
+<script src="http://127.0.0.1:8787/ui/appport-search.js"></script>
+<script>AppPortSearch.mount("#search", { baseUrl: "http://127.0.0.1:8787", apiKey: "app_live_…" });</script>
+```
+
+A browser key is visible to anyone who loads the page. That is why it is `search.read` only and is refused from any other origin. The widget inserts all result text with `textContent` and makes links only from `http(s)` URLs. It shows provenance chips (`source: directory`, `retrieved`, `browser-rendered`, verification labels or `unverified`), paging, loading, empty and error states, and the coverage note.
+
+`mount(target, { baseUrl, apiKey, limit?, types?, placeholder?, onResults? })` returns `{ search(q), destroy() }`.
+
+The service also serves a demo page at `/ui`. You paste a key there and it stays in the tab's memory.
+
+### TypeScript client
+
+```ts
+import { SearchClient } from "@appport/search/client";
+const search = new SearchClient({ baseUrl: process.env.APPPORT_SEARCH_URL!, apiKey: process.env.APPPORT_SEARCH_API_KEY! });
+const { results, nextCursor } = await search.query({ q: "weather", types: ["mcp_server"] });
+```
+
+Methods: `query`, `discover`, `get`, `related`, `ingest`, `ingestion`, `browse`, `status`, `rebuild`. On failure they throw `SearchApiError` with `status`, `code`, `message` and `retryAfterMs`.
+
+## CLI reference
+
+| Command | What it does |
+|---|---|
+| `init [--port n] [--host a] [--browser] [--no-key]` | Create the data dir, config and verifier key, build the index, create the server key and the UI key. Re-running overwrites nothing and creates no further keys. |
+| `key create --name n [--owner o] [--permissions p,…] [--scope s]… [--origin o]… [--rpm n] [--json]` | Create a key. Permissions: `search.read` (default), `search.ingest`, `search.browse`, `search.admin`. `--origin` makes a browser key, which is `search.read` only. Scopes default to `public`. |
+| `key list [--json]` | List keys: id, prefix, status, owner, permissions, scopes, origins, last use. Never secrets. |
+| `key revoke <id>` | Refused from the next request, in every process. |
+| `key rotate <id> [--json]` | Issue a new secret with the same grant. The old secret stops working immediately. |
+| `start [--no-worker] [--port n] [--host a]` | HTTP API, plus a worker unless `--no-worker`. Stops gracefully on SIGTERM or SIGINT. |
+| `worker` | Worker only: discovery jobs, index projection and rebuilds. Run any number of them against the same storage. |
+| `ingest <origin>… [--registry q] [--scope s] [--wait sec]` | Start a discovery run as the operator. |
+| `rebuild` | Rebuild the index from the ledger, or ask a running worker to. |
+| `status [--json]` | Index generation and rebuild state, workers, keys, running runs, browser. |
+| `snippet` | Print the UI embed snippet. |
+
+Global: `--data-dir <dir>` (or `APPPORT_SEARCH_DATA_DIR`). An uninitialized data dir exits with status 2 and prints the `init` command to run.
+
+## API reference
+
+Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every REST route invokes an AppPort capability through the same authorization path as `/appport`.
+
+| REST | Capability | Permission |
+|---|---|---|
+| `POST /v1/search` `{q?, types?, filters?, limit≤50, cursor?}` · `GET /v1/search?q=&type=&limit=&cursor=` | `search.query` | `search.read` |
+| `POST /v1/discover` `{intent, types?, limit?, cursor?}` | `search.discover` | `search.read` |
+| `GET /v1/resources/:id` | `search.get` | `search.read` |
+| `GET /v1/resources/:id/related?relationship=&direction=&limit=&cursor=` | `search.related` | `search.read` |
+| `POST /v1/ingest` `{seeds?: [{kind:"origin",url}], provider?: {id:"mcp-registry",query}, visibility?}` | `search.ingest` | `search.ingest` |
+| `GET /v1/ingest/:runId` | `search.ingestion.status` | `search.ingest` (own runs only) |
+| `POST /v1/browse` `{url, interactions?, includeHtml?, record?, visibility?}` | `search.browse` (only when the browser is enabled) | `search.browse` (+ `search.ingest` to record) |
+| `GET /v1/status` | `search.status` | `search.admin` |
+| `POST /v1/admin/rebuild` | `search.rebuild` | `search.admin` |
+| `GET /healthz`, `GET /readyz` | — | none |
+| `/.well-known/appport`, `/appport/manifest`, `/appport/public`, `POST /appport` | AppPort binding | per capability |
+
+- **Results** carry `id` (stable, minted, never derived from a URL), `type`, `title`, `description`, `url`, `status`, `protocols`, `labels`, `score`, `matchedTerms` and `evidence`.
+- **Evidence** has five layers, kept apart:
+  - `indexed`: the generation and when it was indexed;
+  - `retrieved`: `http`, `browser` or `submitted`, and when;
+  - `observed`: what Search itself saw;
+  - `publisherClaimed`: a registered publisher declared it;
+  - `verified`: independent verification labels. An empty list means unverified.
+- `GET /v1/resources/:id` returns every claim with its source and basis.
+- **Pagination** is by opaque `cursor` / `nextCursor`. A cursor from an older index generation fails with `search.CURSOR_STALE` (409) instead of returning shifted pages.
+- **Errors** use `{ "error": { "code", "message", "details?", "retryable?" } }` (AppPort error codes plus `search.*` extensions):
+  - 400 `INVALID_INPUT` (schema) or `INVALID_REQUEST` (body not JSON), 401 `UNAUTHORIZED`, 403 `FORBIDDEN`, 404 `NOT_FOUND`, 413 `PAYLOAD_TOO_LARGE`;
+  - 409 `search.CURSOR_STALE`;
+  - 429 `RATE_LIMITED` / `search.BUDGET_EXHAUSTED`, with a `retry-after` header;
+  - 503 `search.UNAVAILABLE`.
+- **Visibility** is enforced when results are read. A key sees only its scopes (default `public`) in results, totals, pages, `get`, `related` and rebuilds.
+
+## More
+
+- [Deployment guide](../../docs/guides/deployment.md): configuration, storage modes, worker scaling, health, upgrade and rebuild.
+- [Browser security model](../../docs/guides/browser-security.md).
+- [AppPort integration guide](../../docs/guides/appport-integration.md).
+- ADRs: [providers](../../docs/adr/0001-provider-selection.md), [storage](../../docs/adr/0002-storage.md), [browser runtime](../../docs/adr/0003-browser-runtime.md), [authorization](../../docs/adr/0004-authorization.md).
