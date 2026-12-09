@@ -1,0 +1,249 @@
+import { createHash } from "node:crypto";
+import type { ResourceLedger } from "@appport/search-core";
+import { INDEX_FORMAT } from "./projection.js";
+import { LOOKBACK_MS, docsOf, readState, type IndexState, type StoredDoc } from "./store.js";
+import { tokenize } from "./text.js";
+
+/**
+ * In-memory query side of the index, loaded from the durable projection and kept
+ * current by polling it. Documents are partitioned by visibility scope: a query
+ * only ever touches the partitions its viewer may see, and term statistics are
+ * computed over those partitions alone, so another scope's documents cannot even
+ * influence a score.
+ */
+
+export class SearchError extends Error {
+  constructor(
+    readonly code: "INVALID_ARGUMENT" | "NOT_FOUND" | "CURSOR_STALE" | "UNAVAILABLE" | "FORBIDDEN" | "RATE_LIMITED" | "UNAUTHENTICATED",
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "SearchError";
+  }
+}
+
+export const MAX_LIMIT = 50;
+export const MAX_QUERY_CHARS = 512;
+const DEFAULT_STATUS = ["active"];
+
+export interface QueryFilters {
+  protocols?: string[];
+  networks?: string[];
+  /** Default ["active"]. Retired resources are available on request; suspended ones never are. */
+  status?: string[];
+  /** Every listed label must be present, e.g. ["protocol-verified"]. */
+  labels?: string[];
+  sourceKinds?: string[];
+  availability?: string[];
+  publisherClaimed?: boolean;
+}
+
+export interface QueryRequest {
+  q?: string;
+  types?: string[];
+  filters?: QueryFilters;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface Hit {
+  doc: StoredDoc;
+  score: number;
+  matchedTerms: string[];
+}
+
+interface Partition {
+  docs: Map<string, StoredDoc>;
+  postings: Map<string, Set<string>>;
+  totalLength: number;
+}
+
+const strArr = (v: unknown, name: string, max = 20): string[] | undefined => {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string") || v.length > max) throw new SearchError("INVALID_ARGUMENT", `${name} must be an array of at most ${max} strings`);
+  return v as string[];
+};
+
+export class IndexReader {
+  readonly #db: ResourceLedger["db"];
+  #gen = -1;
+  #format = 0;
+  #partitions = new Map<string, Partition>();
+  #loadedThrough = new Date(0).toISOString();
+  #lastRefresh: string | null = null;
+  #refreshing: Promise<void> | null = null;
+
+  constructor(ledger: ResourceLedger) {
+    this.#db = ledger.db;
+  }
+
+  get generation(): number {
+    return this.#gen;
+  }
+
+  get loaded(): boolean {
+    return this.#gen > 0;
+  }
+
+  /** Reload the active generation when it changed; otherwise pick up recent documents. */
+  refresh(): Promise<void> {
+    this.#refreshing ??= this.#refresh().finally(() => {
+      this.#refreshing = null;
+    });
+    return this.#refreshing;
+  }
+
+  async #refresh(): Promise<void> {
+    const state = await readState(this.#db);
+    const started = new Date().toISOString();
+    if (!state || state.activeGen === 0) {
+      this.#lastRefresh = started;
+      return;
+    }
+    if (state.activeGen !== this.#gen) {
+      const partitions = new Map<string, Partition>();
+      for await (const d of docsOf(this.#db, state.activeGen)) this.#put(partitions, d);
+      this.#partitions = partitions;
+      this.#gen = state.activeGen;
+      this.#format = state.format;
+    } else {
+      const since = new Date(Date.parse(this.#loadedThrough) - LOOKBACK_MS).toISOString();
+      for await (const d of docsOf(this.#db, this.#gen, since)) this.#put(this.#partitions, d);
+    }
+    this.#loadedThrough = started;
+    this.#lastRefresh = started;
+  }
+
+  #put(partitions: Map<string, Partition>, d: StoredDoc): void {
+    // Remove any previous version wherever it was.
+    for (const p of partitions.values()) {
+      const old = p.docs.get(d.resourceId);
+      if (!old) continue;
+      p.docs.delete(d.resourceId);
+      p.totalLength -= old.length ?? 0;
+      for (const t of Object.keys(old.terms ?? {})) p.postings.get(t)?.delete(d.resourceId);
+    }
+    if (d.deleted) return;
+    let p = partitions.get(d.scopeKey);
+    if (!p) partitions.set(d.scopeKey, (p = { docs: new Map(), postings: new Map(), totalLength: 0 }));
+    p.docs.set(d.resourceId, d);
+    p.totalLength += d.length;
+    for (const t of Object.keys(d.terms)) {
+      let set = p.postings.get(t);
+      if (!set) p.postings.set(t, (set = new Set()));
+      set.add(d.resourceId);
+    }
+  }
+
+  /** The visible document of a resource, or null. */
+  doc(resourceId: string, scopeKeys: readonly string[]): StoredDoc | null {
+    for (const k of scopeKeys) {
+      const d = this.#partitions.get(k)?.docs.get(resourceId);
+      if (d) return d;
+    }
+    return null;
+  }
+
+  /** Counts per scope the viewer can see, for coverage reporting. */
+  coverage(scopeKeys: readonly string[]): { documents: number; byType: Record<string, number>; bySourceKind: Record<string, number>; byNetwork: Record<string, number> } {
+    const byType: Record<string, number> = {};
+    const bySourceKind: Record<string, number> = {};
+    const byNetwork: Record<string, number> = {};
+    let documents = 0;
+    for (const k of new Set(scopeKeys)) {
+      for (const d of this.#partitions.get(k)?.docs.values() ?? []) {
+        documents++;
+        byType[d.type] = (byType[d.type] ?? 0) + 1;
+        byNetwork[d.network] = (byNetwork[d.network] ?? 0) + 1;
+        for (const s of d.sourceKinds) bySourceKind[s] = (bySourceKind[s] ?? 0) + 1;
+      }
+    }
+    return { documents, byType, bySourceKind, byNetwork };
+  }
+
+  status(): { generation: number; format: number; formatCurrent: boolean; lastRefresh: string | null; documents: number } {
+    let documents = 0;
+    for (const p of this.#partitions.values()) documents += p.docs.size;
+    return { generation: this.#gen, format: this.#format, formatCurrent: this.#format === INDEX_FORMAT, lastRefresh: this.#lastRefresh, documents };
+  }
+
+  /** Ranked, filtered, paginated search over the viewer's partitions only. */
+  search(scopeKeys: readonly string[], request: QueryRequest): { hits: Hit[]; total: number; nextCursor?: string; terms: string[] } {
+    if (!this.loaded) throw new SearchError("UNAVAILABLE", "the index has not been built yet");
+    const q = request.q ?? "";
+    if (typeof q !== "string" || q.length > MAX_QUERY_CHARS) throw new SearchError("INVALID_ARGUMENT", `q must be a string of at most ${MAX_QUERY_CHARS} characters`);
+    const types = strArr(request.types, "types");
+    const f = request.filters ?? {};
+    if (typeof f !== "object" || Array.isArray(f)) throw new SearchError("INVALID_ARGUMENT", "filters must be an object");
+    const statuses = strArr(f.status, "filters.status") ?? DEFAULT_STATUS;
+    if (statuses.includes("suspended")) throw new SearchError("INVALID_ARGUMENT", "suspended resources are not searchable");
+    const protocols = strArr(f.protocols, "filters.protocols");
+    const networks = strArr(f.networks, "filters.networks");
+    const labels = strArr(f.labels, "filters.labels");
+    const sourceKinds = strArr(f.sourceKinds, "filters.sourceKinds");
+    const availability = strArr(f.availability, "filters.availability");
+    const limit = request.limit ?? 10;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new SearchError("INVALID_ARGUMENT", `limit must be an integer from 1 to ${MAX_LIMIT}`);
+
+    const terms = [...new Set(tokenize(q))];
+    const fingerprint = createHash("sha256").update(JSON.stringify({ terms, types, f: { statuses, protocols, networks, labels, sourceKinds, availability, pc: f.publisherClaimed }, scopes: [...scopeKeys].sort() })).digest("hex").slice(0, 16);
+    let offset = 0;
+    if (request.cursor !== undefined) {
+      let c: { g: number; f: string; o: number };
+      try {
+        c = JSON.parse(Buffer.from(String(request.cursor), "base64url").toString("utf8"));
+      } catch {
+        throw new SearchError("INVALID_ARGUMENT", "cursor is not valid");
+      }
+      if (c.f !== fingerprint || !Number.isInteger(c.o) || c.o < 0) throw new SearchError("INVALID_ARGUMENT", "cursor does not belong to this query");
+      if (c.g !== this.#gen) throw new SearchError("CURSOR_STALE", "the index was rebuilt since this cursor was issued; repeat the query", { generation: this.#gen });
+      offset = c.o;
+    }
+
+    const parts = [...new Set(scopeKeys)].map((k) => this.#partitions.get(k)).filter((p): p is Partition => !!p);
+    const N = parts.reduce((n, p) => n + p.docs.size, 0);
+    const avgdl = N ? parts.reduce((n, p) => n + p.totalLength, 0) / N : 1;
+    const df = (t: string) => parts.reduce((n, p) => n + (p.postings.get(t)?.size ?? 0), 0);
+
+    const candidates = new Map<string, StoredDoc>();
+    if (terms.length) {
+      for (const p of parts) for (const t of terms) for (const id of p.postings.get(t) ?? []) candidates.set(id, p.docs.get(id)!);
+    } else {
+      for (const p of parts) for (const [id, d] of p.docs) candidates.set(id, d);
+    }
+    const pass = (d: StoredDoc) =>
+      statuses.includes(d.status) &&
+      (!types || types.includes(d.type)) &&
+      (!protocols || d.protocols.some((x) => protocols.includes(x))) &&
+      (!networks || networks.includes(d.network)) &&
+      (!labels || labels.every((l) => d.labels.includes(l))) &&
+      (!sourceKinds || d.sourceKinds.some((s) => sourceKinds.includes(s))) &&
+      (!availability || availability.includes(d.availability)) &&
+      (f.publisherClaimed === undefined || d.publisherClaimed === f.publisherClaimed);
+
+    const k1 = 1.2;
+    const b = 0.75;
+    const idf = new Map(terms.map((t) => [t, Math.log(1 + (N - df(t) + 0.5) / (df(t) + 0.5))]));
+    const hits: Hit[] = [];
+    for (const d of candidates.values()) {
+      if (!pass(d)) continue;
+      let score = 0;
+      const matched: string[] = [];
+      for (const t of terms) {
+        const tf = d.terms[t];
+        if (!tf) continue;
+        matched.push(t);
+        score += idf.get(t)! * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * d.length) / avgdl)));
+      }
+      if (terms.length) score *= 0.5 + 0.5 * (matched.length / terms.length);
+      hits.push({ doc: d, score: Math.round(score * 1e6) / 1e6, matchedTerms: matched });
+    }
+    hits.sort((x, y) => y.score - x.score || x.doc.title.localeCompare(y.doc.title) || x.doc.resourceId.localeCompare(y.doc.resourceId));
+    const page = hits.slice(offset, offset + limit);
+    const next = offset + limit < hits.length ? Buffer.from(JSON.stringify({ g: this.#gen, f: fingerprint, o: offset + limit })).toString("base64url") : undefined;
+    return { hits: page, total: hits.length, ...(next ? { nextCursor: next } : {}), terms };
+  }
+}
+
+export type { IndexState };

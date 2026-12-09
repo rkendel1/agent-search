@@ -6,7 +6,10 @@
   "workspaces": [
     "packages/core",
     "packages/retrieval",
-    "packages/ingest"
+    "packages/ingest",
+    "packages/index",
+    "packages/browser",
+    "packages/search"
   ],
   "scripts": {
     "build": "npm run build --workspaces",

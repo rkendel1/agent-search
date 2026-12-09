@@ -132,6 +132,13 @@ export function scopeKeyOf(visibility: Visibility): string {
   return `org:${visibility.organizationId}`;
 }
 
+/** The visibility a scope key denotes. */
+export function visibilityOfScope(scopeKey: string): Visibility {
+  if (scopeKey === "public") return { scope: "public" };
+  if (scopeKey.startsWith("org:") && scopeKey.length > 4) return { scope: "organization", organizationId: scopeKey.slice(4) };
+  throw new Error(`unknown scope key ${scopeKey}`);
+}
+
 function sha256(parts: readonly string[]): string {
   return createHash("sha256").update(parts.join("\u0000")).digest("hex");
 }

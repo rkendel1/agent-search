@@ -325,3 +325,15 @@ export interface PublisherRecord extends PublisherInput {
   status: "active" | "suspended";
   createdAt: string;
 }
+
+/** One entry of the ledger's change journal: which resources a committed write touched. */
+export interface ChangeRecord {
+  id: string;
+  /** observed | verified | retired | suspended | reactivated | merged */
+  kind: string;
+  scopeKey: string;
+  resourceIds: string[];
+  /** The record that caused it (observation, verification or lifecycle event id). */
+  cause: string;
+  at: string;
+}

@@ -30,13 +30,14 @@ import {
   type VerificationInput,
   type VerificationRecord,
   type Viewer,
+  type ChangeRecord,
 } from "./model.js";
 import { summarizeEvidence, type EvidenceSummary } from "./evidence.js";
 
 type FeltDB = ReturnType<typeof createFeltDB>;
 type Tx = AtomicTransactionScope;
 type Stored<T> = T & { __version?: number };
-type Where = { field: string; eq?: unknown; in?: readonly unknown[]; lte?: unknown };
+type Where = { field: string; eq?: unknown; in?: readonly unknown[]; lte?: unknown; gte?: unknown };
 
 export type LedgerErrorCode = "NOT_FOUND" | "INVALID_INPUT" | "CONFLICT" | "TOO_LARGE" | "FORBIDDEN";
 
@@ -51,6 +52,7 @@ export class LedgerError extends Error {
 }
 
 const C = {
+  changes: "changes",
   resources: "resources",
   identifiers: "identifiers",
   weak: "weak_identifiers",
@@ -608,6 +610,10 @@ export class ResourceLedger {
     }
 
     writes.push((tx) => tx.collection(C.observations).set(observationId, observation, { requireAbsent: true } as never));
+    if (resourceId) {
+      const change = this.#change("observed", scopeKey, [resourceId, ...result.relationships.map((r) => r.to)], observationId);
+      writes.push((tx) => tx.collection(C.changes).set(change.id, change, { requireAbsent: true } as never));
+    }
 
     await this.db.transaction(async (tx) => {
       for (const w of writes) w(tx);
@@ -651,8 +657,12 @@ export class ResourceLedger {
       scopeKey: resource.scopeKey,
       recordedAt: this.#now().toISOString(),
     };
+    const change = this.#change("verified", resource.scopeKey, [resource.id], record.id);
     try {
-      await this.db.collection(C.verifications).insert(record, record.id, { requireAbsent: true });
+      await this.db.transaction(async (tx) => {
+        tx.collection(C.verifications).set(record.id, record, { requireAbsent: true } as never);
+        tx.collection(C.changes).set(change.id, change, { requireAbsent: true } as never);
+      });
     } catch (error) {
       if (options.idempotencyKey && isPrecondition(error)) return strip(await this.#get<VerificationRecord>(C.verifications, id))!;
       throw error;
@@ -687,6 +697,8 @@ export class ResourceLedger {
       if (registration) tx.require({ collection: C.registrations, id: resource.id, ifVersion: registration.__version } as never);
       tx.collection(C.resources).set(resource.id, next, { ifVersion: resource.__version } as never);
       tx.collection(C.events).set(event.id, event, { requireAbsent: true } as never);
+      const change = this.#change(kind, resource.scopeKey, [resource.id], event.id);
+      tx.collection(C.changes).set(change.id, change, { requireAbsent: true } as never);
     });
     return next;
   }
@@ -755,7 +767,50 @@ export class ResourceLedger {
       const e2 = this.#event(winner.id, "absorbed", winner.status, winner.status, actor, now, winner.scopeKey, { ...extra, relatedResourceId: loser.id });
       tx.collection(C.events).set(e1.id, e1, { requireAbsent: true } as never);
       tx.collection(C.events).set(e2.id, e2, { requireAbsent: true } as never);
+      const change = this.#change("merged", loser.scopeKey, [loser.id, winner.id], e1.id);
+      tx.collection(C.changes).set(change.id, change, { requireAbsent: true } as never);
     });
+  }
+
+  // ---------------------------------------------------------------- change journal (for projections)
+
+  #change(kind: string, scopeKey: string, resourceIds: string[], cause: string): ChangeRecord {
+    return { id: newId("chg", this.#now()), kind, scopeKey, resourceIds: [...new Set(resourceIds)], cause, at: this.#now().toISOString() };
+  }
+
+  /**
+   * Changes recorded at or after `since` (ISO time), oldest first, one bounded page.
+   * Each change names the resources whose description may differ. A projection
+   * re-reads those resources; it never treats the change itself as state.
+   */
+  async changesSince(since: string, options: { limit?: number; cursor?: string } = {}): Promise<{ changes: ChangeRecord[]; nextCursor?: string }> {
+    assertIso(since, "since");
+    const page = await this.db.query({
+      collection: C.changes,
+      where: [{ field: "at", gte: since }],
+      orderBy: [{ field: "at", direction: "asc" }],
+      limit: Math.min(options.limit ?? 500, 1000),
+      ...(options.cursor ? { cursor: options.cursor } : {}),
+    } as never);
+    return { changes: (page.records as unknown as Stored<ChangeRecord>[]).map((r) => strip(r)!), ...(page.exhausted || !page.nextCursor ? {} : { nextCursor: page.nextCursor }) };
+  }
+
+  /**
+   * System read for projections: one page of resource ids with their scope, across
+   * every scope. Never expose this to a viewer; read each resource through
+   * `describe` with `viewerForScope(scopeKey)`.
+   */
+  async listResources(options: { limit?: number; cursor?: string } = {}): Promise<{ resources: { id: string; scopeKey: string; status: ResourceStatus; type: ResourceType }[]; nextCursor?: string }> {
+    const page = await this.db.query({ collection: C.resources, limit: Math.min(options.limit ?? 500, 1000), ...(options.cursor ? { cursor: options.cursor } : {}) } as never);
+    return {
+      resources: (page.records as unknown as Stored<ResourceRecord>[]).map((r) => ({ id: r.id, scopeKey: r.scopeKey, status: r.status, type: r.type })),
+      ...(page.exhausted || !page.nextCursor ? {} : { nextCursor: page.nextCursor }),
+    };
+  }
+
+  /** System read for projections: a resource's scope key, or null. */
+  async scopeOf(resourceId: string): Promise<string | null> {
+    return (await this.#get<ResourceRecord>(C.resources, resourceId))?.scopeKey ?? null;
   }
 
   // ---------------------------------------------------------------- views

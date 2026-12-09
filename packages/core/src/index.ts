@@ -7,6 +7,7 @@ export {
   normalizeIdentifiers,
   normalizeUrl,
   scopeKeyOf,
+  visibilityOfScope,
 } from "./identifiers.js";
 export { summarizeEvidence, type DimensionState, type DimensionSummary, type EvidenceSummary, type TargetState } from "./evidence.js";
 export {
