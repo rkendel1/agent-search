@@ -1,1 +1,33 @@
-{"name":"@appport/search-browser","version":"0.1.0","private":true,"type":"module","dependencies":{"playwright-core":"1.63.0"}}
+{
+  "name": "@appport/search-browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AppPort Search browser runtime: renders JavaScript pages in an isolated headless browser whose every request is answered by the Search retriever, under bounded, read-only interaction.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist/src"
+  ],
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-concurrency=1 dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@appport/search-retrieval": "0.1.0",
+    "playwright-core": "1.63.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
