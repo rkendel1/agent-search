@@ -10,6 +10,9 @@
  * Use a key created for this page's origin with search.read only
  * (`appport-search key create --name web --origin https://your.site`): it is visible to
  * anyone who loads the page. All result text is inserted as text, never as HTML.
+ *
+ * Options: baseUrl, apiKey, limit, types, sources (["index"], ["web"] or both; web needs a
+ * key with search.web), placeholder, onResults.
  */
 (function (root) {
   "use strict";
@@ -60,6 +63,14 @@
   function provenance(r) {
     var chips = [];
     var ev = r.evidence || {};
+    if (r.source === "web") {
+      var p = r.provider || {};
+      chips.push({ text: "web result · " + (p.name || p.id || "provider") + " #" + p.rank });
+      if (r.published && r.published.value) chips.push({ text: "published " + r.published.value });
+      if (r.possibleDuplicateOf) chips.push({ text: "possible duplicate" });
+      chips.push({ text: "unverified" });
+      return chips;
+    }
     (ev.verified || []).forEach(function (l) {
       chips.push({ text: l, verified: true });
     });
@@ -154,6 +165,7 @@
       setBusy(true);
       var body = { q: state.q, limit: limit };
       if (options.types) body.types = options.types;
+      if (options.sources) body.sources = options.sources;
       if (append && state.cursor) body.cursor = state.cursor;
       return fetch(base + "/v1/search", {
         method: "POST",
@@ -186,8 +198,22 @@
           state.cursor = data.nextCursor || null;
           more.hidden = !state.cursor;
           status.className = "aps-status";
-          status.textContent = data.total === 0 ? "No results." : "Showing " + state.shown + " of " + data.total + (state.cursor ? "" : " (all results)");
-          note.textContent = data.coverage && data.coverage.note ? data.coverage.note : "";
+          var failed = [];
+          var srcs = data.sources || {};
+          Object.keys(srcs).forEach(function (k) {
+            if (srcs[k] && srcs[k].status === "failed") failed.push(k + " search unavailable: " + ((srcs[k].error && srcs[k].error.message) || "failed"));
+          });
+          if (typeof data.total === "number") {
+            status.textContent = data.total === 0 ? "No results." : "Showing " + state.shown + " of " + data.total + (state.cursor ? "" : " (all results)");
+          } else {
+            // Web and combined searches have no total: providers return a window, not a count.
+            status.textContent = state.shown === 0 ? "No results." : "Showing " + state.shown + " results" + (state.cursor ? "" : " (no more)");
+          }
+          if (failed.length) status.textContent += " · " + failed.join("; ");
+          var notes = [];
+          if (data.coverage && data.coverage.note) notes.push(data.coverage.note);
+          if (data.notice) notes.push(data.notice);
+          note.textContent = notes.join(" ");
           if (typeof options.onResults === "function") options.onResults(data);
         })
         .catch(function (e) {

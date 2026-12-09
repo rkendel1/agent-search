@@ -70,6 +70,17 @@ A browser key is visible to anyone who loads the page. That is why it is `search
 
 The service also serves a demo page at `/ui`. You paste a key there and it stays in the tab's memory.
 
+### General web search
+
+The operator enables it ([deployment guide](../../docs/guides/deployment.md#general-web-search)). The developer only ever holds an AppPort Search key with `search.web`:
+
+```ts
+const out = await search.query({ q: "best approaches to durable agent memory", types: ["webpage"], limit: 10 });
+for (const r of out.results) if (r.source === "web") console.log(r.provider.rank, r.title, r.url, r.labels);
+const mixed = await search.query({ q: "agent memory", sources: ["index", "web"] }); // index (verified) first, web after
+const page = await search.retrieve(out.results[0].url); // fetched now through Search's network boundary; nothing stored
+```
+
 ### TypeScript client
 
 ```ts
@@ -105,6 +116,8 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
 | REST | Capability | Permission |
 |---|---|---|
 | `POST /v1/search` `{q?, types?, filters?, limit≤50, cursor?}` · `GET /v1/search?q=&type=&limit=&cursor=` | `search.query` | `search.read` |
+| `POST /v1/search` `{q, sources: ["web"] \| ["index","web"], web?: {country?, language?, includeDomains?, excludeDomains?, freshness?, safeSearch?}, limit≤50, cursor?}` (the web part returns at most the provider's per-request maximum, 20 for Brave, and says so in `sources.web.note`) · `GET /v1/search?q=&source=web` | `search.query` | `search.read` + `search.web` |
+| `POST /v1/retrieve` `{url}` | `search.retrieve` | `search.browse` |
 | `POST /v1/discover` `{intent, types?, limit?, cursor?}` | `search.discover` | `search.read` |
 | `GET /v1/resources/:id` | `search.get` | `search.read` |
 | `GET /v1/resources/:id/related?relationship=&direction=&limit=&cursor=` | `search.related` | `search.read` |
@@ -130,6 +143,19 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
   - 409 `search.CURSOR_STALE`;
   - 429 `RATE_LIMITED` / `search.BUDGET_EXHAUSTED`, with a `retry-after` header;
   - 503 `search.UNAVAILABLE`.
+- **Sources.** `sources` defaults to `["index"]`, which gives the response shape above, unchanged. It defaults to `["web"]` when `types` is only `["webpage"]`.
+  - Web search must be enabled by the operator ([ADR 0005](../../docs/adr/0005-web-search-provider.md)) and needs the `search.web` permission.
+  - A web or combined response has `results`, `sources` (a per-source report: `ok`, `returned`, `moreAvailable`, `category` on failure, `warnings`), `ordering`, `partial`, `notice` and `nextCursor`. There is **no `total`**, because providers do not give one.
+- **Web results** have these fields:
+  - `source: "web"`;
+  - `provider` {`id`, `name`, `rank`, `retrievedAt`};
+  - `labels: ["provider-result", "unverified"]`;
+  - empty `evidence.verified`;
+  - `retention.storage: "transient"`.
+
+  Fields the provider did not supply are absent. These results are leads, not verified resources: they are never stored and never indexed.
+- **Combined results** are a stable merge. Index results (the `verified` tier) come first, then web results. Each result has a `ranking` record that gives its tier, its position in its own source and its query-term coverage. Provider scores are never used for ranking.
+- **`search.retrieve`** fetches one page through the same SSRF, robots and size boundaries as ingestion. It returns its title, description and text with retrieval evidence (`untrusted: true`, `stored: false`). It stores nothing.
 - **Visibility** is enforced when results are read. A key sees only its scopes (default `public`) in results, totals, pages, `get`, `related` and rebuilds.
 
 ## More
@@ -137,4 +163,4 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
 - [Deployment guide](../../docs/guides/deployment.md): configuration, storage modes, worker scaling, health, upgrade and rebuild.
 - [Browser security model](../../docs/guides/browser-security.md).
 - [AppPort integration guide](../../docs/guides/appport-integration.md).
-- ADRs: [providers](../../docs/adr/0001-provider-selection.md), [storage](../../docs/adr/0002-storage.md), [browser runtime](../../docs/adr/0003-browser-runtime.md), [authorization](../../docs/adr/0004-authorization.md).
+- ADRs: [providers](../../docs/adr/0001-provider-selection.md), [storage](../../docs/adr/0002-storage.md), [browser runtime](../../docs/adr/0003-browser-runtime.md), [authorization](../../docs/adr/0004-authorization.md), [web search provider](../../docs/adr/0005-web-search-provider.md).

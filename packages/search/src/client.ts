@@ -33,9 +33,61 @@ export interface QueryInput {
   filters?: { protocols?: string[]; networks?: string[]; status?: string[]; labels?: string[]; sourceKinds?: string[]; availability?: string[]; publisherClaimed?: boolean };
   limit?: number;
   cursor?: string;
+  /** Where results come from. Default ["index"], or ["web"] when types is ["webpage"]. */
+  sources?: ("index" | "web")[];
+  web?: { country?: string; language?: string; includeDomains?: string[]; excludeDomains?: string[]; freshness?: "day" | "week" | "month" | "year"; safeSearch?: "off" | "moderate" | "strict" };
+}
+
+/** A general web search result: transient, unverified, from a named provider. */
+export interface WebResultItem {
+  source: "web";
+  id: string;
+  type: "webpage";
+  url: string;
+  displayUrl?: string;
+  title?: string;
+  description?: string;
+  domain: string;
+  published?: { value: string; iso?: string };
+  language?: string;
+  provider: { id: string; name: string; rank: number; score?: { value: number; semantics: string }; requestId?: string; retrievedAt: string };
+  labels: string[];
+  evidence: { indexed: null; retrieved: { methods: [] }; observed: { availability: "unknown" }; publisherClaimed: false; verified: []; sourceKinds: ["search-provider"]; contentRetrieved: false; browserRendered: false };
+  retention: { storage: "transient"; cacheSeconds: number; sharedAcrossCustomers: boolean; attribution?: string };
+  duplicates?: { removedRanks: number[] };
+  possibleDuplicateOf?: string;
+  matchedTerms: string[];
+  ranking?: { position: number; tier?: "verified" | "unverified"; source?: "index" | "web"; sourcePosition?: number; termCoverage?: number; matchedTerms?: string[] };
+}
+
+export interface SourceReport {
+  status: "ok" | "failed" | "skipped" | "exhausted";
+  returned: number;
+  total?: number;
+  totalAvailable?: "unknown";
+  provider?: { id: string; name: string; requestId?: string; retrievedAt?: string; cached: boolean; attempts: number; moreAvailable?: boolean };
+  offset?: number;
+  warnings?: string[];
+  duplicatesRemoved?: number;
+  error?: { category: string; message: string; retryable: boolean; retryAfterMs?: number };
+  note?: string;
+}
+
+/** The answer to a request that includes the web source. There is no overall total. */
+export interface MixedQueryOutput {
+  results: (SearchResultItem | WebResultItem)[];
+  nextCursor?: string;
+  sources: { index?: SourceReport; web?: SourceReport };
+  request: { sources: ("index" | "web")[]; sourcesDefaulted: boolean; limit: number };
+  ordering: string;
+  partial: boolean;
+  notice: string;
+  index?: QueryOutput["index"];
+  coverage?: QueryOutput["coverage"];
 }
 
 export interface SearchResultItem {
+  source?: "index";
   id: string;
   type: string;
   title: string;
@@ -106,8 +158,17 @@ export class SearchClient {
     return json as T;
   }
 
-  query(input: QueryInput = {}): Promise<QueryOutput> {
+  /** Index-only requests return QueryOutput; requests that include the web source return MixedQueryOutput. */
+  query(input: QueryInput & { sources: ("index" | "web")[] }): Promise<MixedQueryOutput>;
+  query(input: QueryInput & { types: ["webpage"] }): Promise<MixedQueryOutput>;
+  query(input?: QueryInput): Promise<QueryOutput>;
+  query(input: QueryInput = {}): Promise<QueryOutput | MixedQueryOutput> {
     return this.#call("POST", "/v1/search", input);
+  }
+
+  /** Retrieve one page under Search's retrieval controls (search.browse permission). Nothing is stored. */
+  retrieve(url: string): Promise<{ ok: boolean; category?: string; message?: string; page?: { title?: string; description?: string; text: string; textTruncated: boolean; lang?: string; canonical?: string }; evidence: Record<string, unknown> & { method: "http-retrieval"; stored: false } }> {
+    return this.#call("POST", "/v1/retrieve", { url });
   }
 
   discover(input: { intent: string; types?: string[]; limit?: number; cursor?: string }): Promise<QueryOutput & { interpretation: { method: "keywords"; terms: string[]; types?: string[]; protocols?: string[] } }> {

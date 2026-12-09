@@ -7,6 +7,7 @@ import { ResourceLedger } from "@appport/search-core";
 import { IndexProjector, IndexReader, SearchApi, readState } from "@appport/search-index";
 import { DiscoveryService } from "@appport/search-ingest";
 import { Retriever, WebNetworkAdapter } from "@appport/search-retrieval";
+import { BRAVE_TERMS_VERSION, ProviderGateway, boundedHttp, braveProvider, type ProviderHttp, type WebSearchProvider } from "@appport/search-web";
 import { KeyManager, OPERATOR_ID, APPLICATION_ID, localPolicyAuthorizer, searchExtension } from "./authority.js";
 import type { SearchConfig } from "./config.js";
 import { RateLimiter, UsageRecorder } from "./limits.js";
@@ -33,6 +34,43 @@ export interface RuntimeOptions {
   providers?: SearchProvider[];
   log?: Log;
   now?: () => Date;
+  /** Replace the configured web search provider (tests use a fixture adapter or endpoint). */
+  webProvider?: WebSearchProvider;
+  /** Transport for the web provider (tests allow a loopback endpoint). */
+  webHttp?: ProviderHttp;
+}
+
+/** Why web search is or is not available, without revealing any credential. */
+export interface WebStatus {
+  enabled: boolean;
+  provider?: string;
+  reason?: string;
+  terms?: { version: string; commercialUse: string; storage: string };
+}
+
+/** Build the web gateway from config: all of provider, credential and terms acknowledgement are required. */
+function webGateway(config: SearchConfig, options: RuntimeOptions): { gateway?: ProviderGateway; status: WebStatus } {
+  const w = config.web;
+  const gatewayOptions = {
+    timeoutMs: w.timeoutMs,
+    ratePerSecond: w.ratePerSecond,
+    concurrency: w.concurrency,
+    ...(w.priceUsdPerRequest !== undefined ? { priceUsdPerRequest: w.priceUsdPerRequest } : {}),
+    http: options.webHttp ?? boundedHttp(),
+  };
+  const describe = (p: WebSearchProvider, version: string): WebStatus => ({
+    enabled: true,
+    provider: p.descriptor.id,
+    terms: { version, commercialUse: p.descriptor.retention.commercialUse, storage: p.descriptor.retention.durableStorage ? "durable" : "transient" },
+  });
+  if (options.webProvider) return { gateway: new ProviderGateway(options.webProvider, gatewayOptions), status: describe(options.webProvider, "test-provider") };
+  if (!w.provider) return { status: { enabled: false, reason: "no web search provider is configured (APPPORT_SEARCH_WEB_PROVIDER)" } };
+  if (w.termsAcknowledged !== BRAVE_TERMS_VERSION) {
+    return { status: { enabled: false, provider: w.provider, reason: `the operator has not acknowledged the reviewed provider terms: set APPPORT_SEARCH_WEB_TERMS_ACK=${BRAVE_TERMS_VERSION} after reading docs/adr/0005-web-search-provider.md` } };
+  }
+  if (!w.apiKey) return { status: { enabled: false, provider: w.provider, reason: "no provider credential (APPPORT_SEARCH_BRAVE_API_KEY)" } };
+  const provider = braveProvider({ apiKey: w.apiKey, ...(w.baseUrl ? { baseUrl: w.baseUrl } : {}) });
+  return { gateway: new ProviderGateway(provider, gatewayOptions), status: describe(provider, BRAVE_TERMS_VERSION) };
 }
 
 export class SearchRuntime {
@@ -47,6 +85,9 @@ export class SearchRuntime {
   readonly reader: IndexReader;
   readonly api: SearchApi;
   readonly browser: BrowserRuntime | undefined;
+  /** General web search, when configured. Provider output never reaches the ledger, index or usage records. */
+  readonly web: ProviderGateway | undefined;
+  readonly webStatus: WebStatus;
   readonly usage: UsageRecorder;
   readonly limiter = new RateLimiter();
   readonly providers: ReadonlyMap<string, SearchProvider>;
@@ -91,6 +132,10 @@ export class SearchRuntime {
           log: this.log,
         })
       : undefined;
+    const web = webGateway(config, options);
+    this.web = web.gateway;
+    this.webStatus = web.status;
+    this.log(web.gateway ? "web.enabled" : "web.disabled", { ...(web.status.provider ? { provider: web.status.provider } : {}), ...(web.status.reason ? { reason: web.status.reason } : {}) });
   }
 
   static async open(config: SearchConfig, options: RuntimeOptions = {}): Promise<SearchRuntime> {

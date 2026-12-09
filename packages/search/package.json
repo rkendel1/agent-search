@@ -38,6 +38,7 @@
     "@appport/search-index": "0.1.0",
     "@appport/search-ingest": "0.1.0",
     "@appport/search-retrieval": "0.1.0",
+    "@appport/search-web": "0.1.0",
     "@appport/server": "1.5.1",
     "@appport/services": "0.23.0",
     "@feltdb/core": "0.26.0"

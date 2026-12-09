@@ -8,7 +8,20 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { visibilityOfScope } from "@appport/search-core";
 import { DestinationPolicy, Retriever, WebNetworkAdapter, type ResolvedAddress } from "@appport/search-retrieval";
+import { BRAVE_DESCRIPTOR, type WebSearchProvider } from "@appport/search-web";
 import { SearchRuntime, SearchWorker, initDataDir, loadConfig, startHttp, type HttpServer } from "../src/index.js";
+
+/** A contract-level stand-in provider (no network): two synthetic results. */
+const webProvider: WebSearchProvider = {
+  descriptor: { ...BRAVE_DESCRIPTOR, id: "fixture", name: "Fixture provider" },
+  search: async (q) => ({
+    results: [1, 2].map((i) => ({ url: `https://web${i}.example/forecast`, providerUrl: `https://web${i}.example/forecast`, domain: `web${i}.example`, rank: i, title: `Web forecast ${i} <b>x</b>`, snippet: `About ${q.q}`, original: {} })),
+    retrievedAt: new Date().toISOString(),
+    moreAvailable: false,
+    warnings: [],
+    usage: { requests: 1 },
+  }),
+};
 
 /**
  * Acceptance 11: the drop-in UI works in a real browser, mounted on a different origin
@@ -69,12 +82,13 @@ before(async () => {
   initDataDir(dir);
   const config = loadConfig({}, { dataDir: dir });
   config.log = "silent";
+  config.web.ratePerSecond = 1000;
   const resolve = async (host: string): Promise<ResolvedAddress[]> => {
     if (host.endsWith(".test")) return [{ address: "127.0.0.1", family: 4 }];
     throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
   };
   const retriever = new Retriever([new WebNetworkAdapter({ policy: new DestinationPolicy({ ports: [P], allowCidrs: ["127.0.0.1/32"] }), resolver: resolve })]);
-  rt = await SearchRuntime.open(config, { retriever, log: () => {} });
+  rt = await SearchRuntime.open(config, { retriever, log: () => {}, webProvider });
   http = await startHttp(rt, { port: 0 });
   worker = new SearchWorker(rt, { pollMs: 100 });
   worker.start();
@@ -87,7 +101,7 @@ before(async () => {
     await new Promise((r) => setTimeout(r, 100));
   }
 
-  siteKey = (await rt.keys.create({ name: "site", owner: "site", permissions: ["search.read"], origins: [siteOrigin] })).secret;
+  siteKey = (await rt.keys.create({ name: "site", owner: "site", permissions: ["search.read", "search.web"], origins: [siteOrigin] })).secret;
   uiKey = (await rt.keys.create({ name: "ui", owner: "ops", permissions: ["search.read"], origins: [http.url] })).secret;
   otherOriginKey = (await rt.keys.create({ name: "elsewhere", owner: "x", permissions: ["search.read"], origins: ["https://elsewhere.example"] })).secret;
   browser = await chromium.launch();
@@ -195,5 +209,20 @@ test("11: the built-in /ui page works with a pasted key and keeps it out of the 
   assert.ok(!page.url().includes(uiKey));
   const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + document.cookie);
   assert.ok(!stored.includes(uiKey));
+  await page.close();
+});
+
+test("23: the widget searches the web when asked, and labels provider results as such", async () => {
+  const { page, errors } = await sitePageWith(siteKey, { sources: ["web"] });
+  await page.evaluate(() => (window as any).widget.search("forecast"));
+  await page.waitForSelector(".aps li");
+  const items = await page.$$eval(".aps li", (lis) => lis.map((li) => ({ title: li.querySelector(".aps-title")?.textContent, chips: Array.from(li.querySelectorAll(".aps-chip")).map((c) => c.textContent) })));
+  assert.equal(items.length, 2);
+  assert.equal(items[0]!.title, "Web forecast 1 <b>x</b>", "provider text is shown as text");
+  assert.ok(items[0]!.chips.includes("web result · Fixture provider #1"), JSON.stringify(items[0]!.chips));
+  assert.ok(items[0]!.chips.includes("unverified"));
+  assert.match((await page.textContent(".aps-status")) ?? "", /^Showing 2 results \(no more\)$/, "no invented total");
+  assert.match((await page.textContent(".aps-note")) ?? "", /unverified leads/);
+  assert.deepEqual(errors, []);
   await page.close();
 });

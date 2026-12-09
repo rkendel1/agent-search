@@ -11,6 +11,11 @@ import { APPLICATION_ID, type Grant, type KeyManager, type Permission } from "./
 import type { SearchConfig } from "./config.js";
 import type { RateLimiter, UsageRecorder } from "./limits.js";
 import type { SearchProvider } from "./providers.js";
+import type { ProviderGateway } from "@appport/search-web";
+import type { Retriever } from "@appport/search-retrieval";
+import { retrievePage } from "./retrieve.js";
+import { runQuery, WEB_TYPE } from "./web.js";
+import type { WebStatus } from "./runtime.js";
 
 type Services = ReturnType<typeof createServices>;
 type VerifiedPrincipal = NonNullable<ReturnType<Services["identify"]>>;
@@ -61,6 +66,10 @@ export interface AppDeps {
   limiter: RateLimiter;
   providers: ReadonlyMap<string, SearchProvider>;
   principals: SessionPrincipals;
+  /** General web search, when configured. */
+  web?: ProviderGateway | undefined;
+  webStatus?: WebStatus;
+  retriever?: Retriever;
   requestRebuild: () => Promise<{ accepted: boolean; state: string }>;
   workerStatus: () => Promise<unknown>;
   log: (event: string, fields?: Record<string, unknown>) => void;
@@ -125,8 +134,8 @@ export function createSearchApplication(deps: AppDeps) {
 
   /** Wrap a handler with authentication, rate limiting, the policy decision and usage recording. */
   const op =
-    <I extends Record<string, unknown>>(name: string, permission: Permission, fn: (input: I, auth: Authenticated) => Promise<{ output: unknown; units?: Record<string, number>; scopes?: string[] }>) =>
-    async (input: I, ctx: { session?: Session }) => {
+    <I extends Record<string, unknown>>(name: string, permission: Permission, fn: (input: I, auth: Authenticated, ctx: { signal?: AbortSignal }) => Promise<{ output: unknown; units?: Record<string, number>; scopes?: string[] }>) =>
+    async (input: I, ctx: { session?: Session; signal?: AbortSignal }) => {
       const auth = principals.get(ctx.session?.id);
       if (!auth) throw errors.unauthorized("an API key is required");
       const { grant, principal } = auth;
@@ -148,7 +157,7 @@ export function createSearchApplication(deps: AppDeps) {
         throw errors.forbidden(`not permitted: ${permission}`);
       }
       try {
-        const { output, units } = await fn(input, auth);
+        const { output, units } = await fn(input, auth, { ...(ctx.signal ? { signal: ctx.signal } : {}) });
         await record("ok", units);
         return output;
       } catch (e) {
@@ -170,15 +179,47 @@ export function createSearchApplication(deps: AppDeps) {
     defineCapability({
       name: "search.query",
       version: 1,
-      description: "Keyword search over the resources this Search instance has recorded and the caller may see. Not a live web search.",
+      description:
+        'Search. sources: ["index"] (default) searches what this instance has recorded, with evidence; ["web"] asks the configured general web search provider (needs search.web) and returns transient, unverified provider results; ["index","web"] merges one page of each. types ["webpage"] alone selects the web source. Responses state which source each result came from and how each source fared.',
       effect: "observation",
       authorization: ["search.read"],
-      input: obj({ q: { type: "string", maxLength: 512 }, types: strings(), filters: FILTERS, limit: { type: "integer", minimum: 1, maximum: 50 }, cursor: { type: "string", maxLength: 2000 } }),
-      output: anyObject,
-      handler: op("search.query", "search.read", async (input, { grant }) => {
-        const r = await api.query(grant.scopes, input as never);
-        return { output: r, units: { results: r.results.length } };
+      input: obj({
+        q: { type: "string", maxLength: 512 },
+        types: strings(),
+        filters: FILTERS,
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+        cursor: { type: "string", maxLength: 2000 },
+        sources: { type: "array", items: { type: "string", enum: ["index", "web"] }, minItems: 1, maxItems: 2 },
+        web: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            country: { type: "string", pattern: "^[A-Za-z]{2}$" },
+            language: { type: "string", pattern: "^[A-Za-z]{2}$" },
+            includeDomains: { type: "array", items: { type: "string", maxLength: 253, pattern: "^[A-Za-z0-9.-]+$" }, maxItems: 5 },
+            excludeDomains: { type: "array", items: { type: "string", maxLength: 253, pattern: "^[A-Za-z0-9.-]+$" }, maxItems: 20 },
+            freshness: { type: "string", enum: ["day", "week", "month", "year"] },
+            safeSearch: { type: "string", enum: ["off", "moderate", "strict"] },
+          },
+        },
       }),
+      output: anyObject,
+      handler: op("search.query", "search.read", async (input, { grant, principal }, { signal }) =>
+        runQuery(
+          {
+            api,
+            web: deps.web,
+            webUnavailableReason: deps.webStatus?.reason,
+            usage,
+            webQueriesPerHour: config.limits.webQueriesPerHour,
+            authorizeWeb: () => services.authorize("search.web", principal, { type: "searchindex", id: "search.query.web", attributes: { scope: grant.scopes.join(",") } }).then(() => undefined),
+            log: deps.log,
+          },
+          grant,
+          input as never,
+          signal,
+        ),
+      ),
     } as never),
     defineCapability({
       name: "search.discover",
@@ -305,7 +346,26 @@ export function createSearchApplication(deps: AppDeps) {
       handler: op("search.status", "search.admin", async (_input, { grant }) => {
         const status = await api.status();
         const coverage = await api.query(grant.scopes, { limit: 1 }).then((r) => r.coverage).catch(() => null);
-        return { output: { version: VERSION, index: status, coverage, worker: await deps.workerStatus(), usage24h: await usage.summary(new Date(Date.now() - 86_400_000)), browser: deps.browser ? { enabled: true, ...deps.browser.status(), interaction: deps.browser.interactionAllowed } : { enabled: false } } };
+        const web = deps.webStatus ? { ...deps.webStatus, ...(deps.web ? { gateway: deps.web.state(), retention: deps.web.provider.descriptor.retention } : {}) } : { enabled: false };
+        return { output: { version: VERSION, index: status, coverage, worker: await deps.workerStatus(), usage24h: await usage.summary(new Date(Date.now() - 86_400_000)), web, browser: deps.browser ? { enabled: true, ...deps.browser.status(), interaction: deps.browser.interactionAllowed } : { enabled: false } } };
+      }),
+    } as never),
+    defineCapability({
+      name: "search.retrieve",
+      version: 1,
+      description:
+        "Retrieve one public page over HTTP under Search's retrieval controls (public destinations only, redirects revalidated, size and time bounded, robots.txt respected) and extract its title, description and text. Use it to check what a web result actually says. Evidence of an HTTP retrieval, not of verification. Nothing is stored.",
+      effect: "consequential",
+      authorization: ["search.browse"],
+      input: obj({ url: { type: "string", minLength: 1, maxLength: 2000 } }, ["url"]),
+      output: anyObject,
+      handler: op("search.retrieve", "search.browse", async (input: { url: string }, { grant }, { signal }) => {
+        if (!deps.retriever) throw new SearchError("UNAVAILABLE", "retrieval is not configured");
+        if ((await usage.count(grant.id, "search.retrieve", new Date(Date.now() - 3_600_000))) >= config.limits.retrievePerHour) {
+          throw new AppPortError("search.BUDGET_EXHAUSTED", `retrieval budget exhausted: ${config.limits.retrievePerHour} per hour`, { retryable: true });
+        }
+        const out = await retrievePage(input.url, { retriever: deps.retriever, robotsAllows: (u) => discovery.robotsAllows(u) }, signal);
+        return { output: out, units: { retrievals: 1, bytes: out.evidence.bytes ?? 0 } };
       }),
     } as never),
     defineCapability({

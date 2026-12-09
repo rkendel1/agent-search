@@ -266,12 +266,13 @@ test("12: AppPort discovery describes exactly the capabilities this instance ser
   const pub = await call("GET", "/appport/public");
   assert.equal(pub.json.application.id, "dev.appport.search");
   const names = pub.json.capabilities.map((c: any) => c.name).sort();
-  assert.deepEqual(names, ["search.browse", "search.discover", "search.get", "search.ingest", "search.ingestion.status", "search.query", "search.rebuild", "search.related", "search.status"]);
+  assert.deepEqual(names, ["search.browse", "search.discover", "search.get", "search.ingest", "search.ingestion.status", "search.query", "search.rebuild", "search.related", "search.retrieve", "search.status"]);
   const manifest = await call("GET", "/appport/manifest", keys.reader!.secret);
   const auth = Object.fromEntries(manifest.json.capabilities.filter((c: any) => c.name.startsWith("search.")).map((c: any) => [c.name, c.authorization]));
   assert.deepEqual(auth["search.query"], ["search.read"]);
   assert.deepEqual(auth["search.browse"], ["search.browse"]);
   assert.deepEqual(auth["search.rebuild"], ["search.admin"]);
+  assert.deepEqual(auth["search.retrieve"], ["search.browse"]);
   // The AppPort binding and REST give the same answer under the same key.
   const viaAppPort = await call("POST", "/appport", keys.reader!.secret, { protocol: "appport/1", type: "request", requestId: "t1", capability: { name: "search.query", version: 1 }, input: { q: "hurricane" } });
   const viaRest = await search(keys.reader!.secret, { q: "hurricane" });

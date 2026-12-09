@@ -39,6 +39,10 @@ Precedence is: environment, then `<dataDir>/config.json` (written by `init`), th
 | `APPPORT_SEARCH_WORKER_CONCURRENCY` | 4 | Concurrent tasks per worker |
 | `APPPORT_SEARCH_LOG` | `info` | `info`, `debug` or `silent`. Logs are JSON lines on stderr. |
 | `APPPORT_SEARCH_API_KEY` | — | Read by clients and the printed examples, never by the server |
+| `APPPORT_SEARCH_WEB_PROVIDER` | off | `brave` enables general web search (`sources: ["web"]`). See "General web search" below. |
+| `APPPORT_SEARCH_WEB_TERMS_ACK` | — | Must equal `brave-search-api-tos-2026-09-01`, or web search stays off |
+| `APPPORT_SEARCH_BRAVE_API_KEY` | — | The operator's own Brave subscription token. Environment only: `config.json` refuses it |
+| `APPPORT_SEARCH_WEB_BASE_URL` | Brave's endpoint | Override for tests; must be https (http only to loopback) |
 
 Abuse limits are set in `config.json` under `limits`:
 
@@ -48,9 +52,46 @@ Abuse limits are set in `config.json` under `limits`:
 | `ingestRunsPerHour` (per key) | 20 |
 | `ingestMaxRequests` (per run) | 50 |
 | `browsePerHour` (per key) | 30 |
+| `webQueriesPerHour` (per key, web searches) | 100 |
+| `retrievePerHour` (per key, `search.retrieve`) | 60 |
 | `maxBodyBytes` | 64 KiB |
 
 Rate-limit counters are in memory, per process. With several API processes, a key's effective rate is up to N times the limit. Hourly budgets are counted from durable usage records, so they hold across processes.
+
+## General web search
+
+Web search is **off by default**. Read [ADR 0005](../adr/0005-web-search-provider.md) before you turn it on.
+
+- **Hosted, multi-customer resale is blocked** until a provider grants written authorization. Do not issue `search.web` keys to third parties who will use the results in their own products.
+- **Operator-licensed use** means your own application serving your own end users, through your own Brave subscription. Turn it on with all three variables:
+
+```bash
+export APPPORT_SEARCH_WEB_PROVIDER=brave
+```
+
+```bash
+export APPPORT_SEARCH_WEB_TERMS_ACK=brave-search-api-tos-2026-09-01
+```
+
+```bash
+export APPPORT_SEARCH_BRAVE_API_KEY=...   # from the Brave API dashboard; never in config.json
+```
+
+`appport-search status` reports whether web search is enabled and, if it is not, why.
+
+Behaviour:
+
+- **Keys.** Give a key the `search.web` permission (`appport-search keys create --permissions search.read,search.web`). The provider key stays on the server. It never reaches clients, responses, errors or logs.
+- **Retention.** Brave's terms allow only transient storage, so results are never written to the ledger, the index, logs or usage records, and the in-memory cache is off. Usage records hold counts (requests, results, estimated cost) and never the query text.
+- **Limits.** These are set in `config.json` under `web`:
+  - `timeoutMs`: 8000;
+  - `ratePerSecond`: 1. The cap is per process; Brave's plan limit is 50 QPS;
+  - `concurrency`: 4;
+  - `priceUsdPerRequest`: unset. Set 0.005 to record estimated cost; it is an estimate, not billing.
+
+  Retries are bounded: two attempts, and only for retryable failures. After 5 consecutive upstream failures a circuit breaker pauses calls for 30 s.
+- **Failures.** A web-only query fails with 503 `search.UNAVAILABLE` (or 429). A combined query returns the index results with `partial: true` and the web failure reported under `sources.web`.
+- **Cost.** At Brave's published $5 per 1,000 requests, the default `webQueriesPerHour` of 100 caps one key at $0.50 an hour.
 
 ## Storage modes
 

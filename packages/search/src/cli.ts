@@ -24,7 +24,7 @@ Setup
 Keys (the secret is printed once and never stored)
   key create --name <name> [--owner <who>] [--permissions <p,...>] [--scope <s>]... [--origin <o>]... [--rpm <n>] [--json]
                             permissions: ${PERMISSIONS.join(", ")} (default search.read)
-                            --origin makes a browser key (search.read only)
+                            --origin makes a browser key (search.read, and search.web if granted)
   key list [--json]
   key revoke <id>
   key rotate <id> [--json]
@@ -152,7 +152,7 @@ export async function main(argv: string[]): Promise<number> {
         out(`  ${existing.filter((k) => k.status === "active").length} active key(s) exist; not creating more (appport-search key create)`);
         return;
       }
-      const server = await rt.keys.create({ name: "server", owner: "operator", permissions: ["search.read", "search.ingest", "search.browse", "search.admin"] });
+      const server = await rt.keys.create({ name: "server", owner: "operator", permissions: ["search.read", "search.web", "search.ingest", "search.browse", "search.admin"] });
       const uiOrigin = new URL(baseUrl(config)).origin;
       const ui = await rt.keys.create({ name: "ui", owner: "operator", permissions: ["search.read"], origins: [uiOrigin] });
       out();
@@ -183,7 +183,7 @@ export async function main(argv: string[]): Promise<number> {
         const { secret, grant } = await rt.keys.create(keyInput(values));
         if (values.json) out(JSON.stringify({ id: grant.id, secret, env: `${ENV.apiKey}=${secret}`, grant }));
         else if (grant.origins.length) {
-          out(`Created browser key "${grant.name}" (id ${grant.id}) for ${grant.origins.join(", ")}: search.read only.`);
+          out(`Created browser key "${grant.name}" (id ${grant.id}) for ${grant.origins.join(", ")}: ${grant.permissions.join(", ")}.`);
           out("It will be visible in your page's source. The secret is shown once:");
           out();
           out(secret);
@@ -294,13 +294,14 @@ export async function main(argv: string[]): Promise<number> {
     return withRuntime(config, async (rt) => {
       const [index, worker, keys] = await Promise.all([rt.api.status(), rt.workerStatus(), rt.keys.list()]);
       const runs = await rt.discovery.runningRuns(100);
-      const s = { dataDir: config.dataDir, storage: config.storage, baseUrl: baseUrl(config), index: index.state, worker, keys: { active: keys.filter((k) => k.status === "active").length, total: keys.length }, runningRuns: runs.length, browser: config.browser };
+      const s = { dataDir: config.dataDir, storage: config.storage, baseUrl: baseUrl(config), index: index.state, worker, keys: { active: keys.filter((k) => k.status === "active").length, total: keys.length }, runningRuns: runs.length, browser: config.browser, web: rt.webStatus };
       if (values.json) out(JSON.stringify(s));
       else {
         out(`data ${s.dataDir} (${s.storage})   base URL ${s.baseUrl}`);
         out(`index generation ${index.state?.activeGen ?? 0}${index.state?.rebuild ? `, last rebuild ${index.state.rebuild.state} at ${index.state.rebuild.completedAt ?? index.state.rebuild.startedAt}` : ""}${index.state?.lastError ? `, last error: ${index.state.lastError.message}` : ""}`);
         out(`workers ${worker.workers.filter((w) => !w.stale).length} live   running runs ${runs.length}   keys ${s.keys.active} active / ${s.keys.total}`);
         out(`browser ${config.browser.enabled ? `enabled (interaction ${config.browser.interaction ? "on" : "off"})` : "disabled"}`);
+        out(`web search ${rt.webStatus.enabled ? `enabled via ${rt.webStatus.provider} (results transient; terms ${rt.webStatus.terms?.version})` : `disabled: ${rt.webStatus.reason}`}`);
       }
       return 0;
     });

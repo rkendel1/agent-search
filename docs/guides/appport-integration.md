@@ -52,6 +52,12 @@ Step 3 consults the configured `ServiceAuthorizer`. The standalone runtime uses 
 
 **AuthBoundry is not integrated** in this slice. The seam is the `ServiceAuthorizer` interface that Services already defines (`authorize(request) → decision`). An AuthBoundry-backed authorizer would replace `localPolicyAuthorizer` with no change to the capabilities. That is designed, not built or tested.
 
+Two capabilities were added in Slice 4:
+- `search.query` with `sources` including `"web"` needs a second decision, `search.web`. That decision is declared as a consequential operation in the Services extension.
+- `search.retrieve` needs `search.browse`.
+
+Web results are discoveries, not authorizations: Search never calls an endpoint found in a web result.
+
 ## Embedding instead of running standalone
 
 `createSearchApplication(deps)` is exported. It returns the AppPort application and its capability names, which `startHttp` serves. In principle a host can serve these capabilities itself. That path has **not** been tested inside another AppPort host. The supported deployment is the standalone service.

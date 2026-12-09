@@ -34,10 +34,33 @@ export interface SearchConfig {
     ingestMaxRequests: number;
     /** Browser inspections one key may start per hour. */
     browsePerHour: number;
+    /** Web searches (queries that include the web source) one key may make per hour. */
+    webQueriesPerHour: number;
+    /** On-demand page retrievals one key may make per hour. */
+    retrievePerHour: number;
     /** Request body size. */
     maxBodyBytes: number;
   };
   log: "debug" | "info" | "silent";
+  /**
+   * General web search through an upstream provider. Off unless a provider is named, its
+   * credential is present, and the operator has acknowledged the reviewed terms version.
+   * The provider credential is read from the environment only and never written anywhere.
+   */
+  web: {
+    provider?: "brave";
+    /** Must equal the provider's reviewed terms version (see ADR 0005), e.g. BRAVE_TERMS_VERSION. */
+    termsAcknowledged?: string;
+    /** From APPPORT_SEARCH_BRAVE_API_KEY. Never logged, returned or persisted. */
+    apiKey?: string;
+    /** Override the provider endpoint (an https proxy, or a loopback fixture in tests). */
+    baseUrl?: string;
+    timeoutMs: number;
+    ratePerSecond: number;
+    concurrency: number;
+    /** Operator's price per upstream request, for estimated cost in usage records. Not billing. */
+    priceUsdPerRequest?: number;
+  };
 }
 
 export const ENV = {
@@ -54,6 +77,10 @@ export const ENV = {
   browserConcurrency: "APPPORT_SEARCH_BROWSER_CONCURRENCY",
   workerConcurrency: "APPPORT_SEARCH_WORKER_CONCURRENCY",
   log: "APPPORT_SEARCH_LOG",
+  webProvider: "APPPORT_SEARCH_WEB_PROVIDER",
+  webTermsAck: "APPPORT_SEARCH_WEB_TERMS_ACK",
+  braveApiKey: "APPPORT_SEARCH_BRAVE_API_KEY",
+  webBaseUrl: "APPPORT_SEARCH_WEB_BASE_URL",
   /** Read by clients and CLI examples; never by the server. */
   apiKey: "APPPORT_SEARCH_API_KEY",
 } as const;
@@ -68,8 +95,9 @@ const DEFAULTS: Omit<SearchConfig, "dataDir"> = {
   tenant: "default",
   browser: { enabled: false, interaction: false, concurrency: 2 },
   worker: { concurrency: 4, pollMs: 500 },
-  limits: { requestsPerMinute: 120, ingestRunsPerHour: 20, ingestMaxRequests: 50, browsePerHour: 30, maxBodyBytes: 64 * 1024 },
+  limits: { requestsPerMinute: 120, ingestRunsPerHour: 20, ingestMaxRequests: 50, browsePerHour: 30, webQueriesPerHour: 100, retrievePerHour: 60, maxBodyBytes: 64 * 1024 },
   log: "info",
+  web: { timeoutMs: 8000, ratePerSecond: 1, concurrency: 4 },
 };
 
 export class ConfigError extends Error {}
@@ -87,7 +115,9 @@ const int = (v: string | undefined, name: string, min: number, max: number): num
   return n;
 };
 
-export interface FileConfig extends Partial<Omit<SearchConfig, "dataDir" | "verifierKey" | "feltdb" | "browser" | "worker" | "limits">> {
+export interface FileConfig extends Partial<Omit<SearchConfig, "dataDir" | "verifierKey" | "feltdb" | "browser" | "worker" | "limits" | "web">> {
+  /** Never contains the provider credential. */
+  web?: Partial<Omit<SearchConfig["web"], "apiKey">>;
   browser?: Partial<SearchConfig["browser"]>;
   worker?: Partial<SearchConfig["worker"]>;
   limits?: Partial<SearchConfig["limits"]>;
@@ -142,6 +172,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: { da
     },
     limits: { ...DEFAULTS.limits, ...file.limits },
     log,
+    web: webConfig(env, file),
+  };
+}
+
+function webConfig(env: NodeJS.ProcessEnv, file: FileConfig): SearchConfig["web"] {
+  if (file.web && "apiKey" in (file.web as Record<string, unknown>)) throw new ConfigError(`config.json must not contain a provider credential; set ${ENV.braveApiKey} in the environment`);
+  const provider = env[ENV.webProvider] ?? file.web?.provider;
+  if (provider !== undefined && provider !== "" && provider !== "brave") throw new ConfigError(`${ENV.webProvider} must be brave (the only reviewed provider)`);
+  const ack = env[ENV.webTermsAck] ?? file.web?.termsAcknowledged;
+  const base = env[ENV.webBaseUrl] ?? file.web?.baseUrl;
+  const apiKey = env[ENV.braveApiKey];
+  return {
+    ...(provider ? { provider: "brave" as const } : {}),
+    ...(ack ? { termsAcknowledged: ack } : {}),
+    ...(apiKey ? { apiKey } : {}),
+    ...(base ? { baseUrl: base } : {}),
+    timeoutMs: file.web?.timeoutMs ?? DEFAULTS.web.timeoutMs,
+    ratePerSecond: file.web?.ratePerSecond ?? DEFAULTS.web.ratePerSecond,
+    concurrency: file.web?.concurrency ?? DEFAULTS.web.concurrency,
+    ...(file.web?.priceUsdPerRequest !== undefined ? { priceUsdPerRequest: file.web.priceUsdPerRequest } : {}),
   };
 }
 

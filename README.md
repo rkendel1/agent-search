@@ -18,7 +18,8 @@ Architecture:
 
 - [Slice 0 assessment](docs/architecture/0001-slice-0-assessment.md);
 - [Slice 2 discovery pipeline](docs/architecture/0002-slice-2-discovery-pipeline.md);
-- [Slice 3 standalone product and report](docs/architecture/0003-slice-3-standalone-product.md).
+- [Slice 3 standalone product and report](docs/architecture/0003-slice-3-standalone-product.md);
+- [Slice 4 web search and report](docs/architecture/0004-slice-4-web-search.md).
 
 Guides: [deployment](docs/guides/deployment.md), [browser security](docs/guides/browser-security.md), [AppPort integration](docs/guides/appport-integration.md). Decision records are in [`docs/adr/`](docs/adr).
 
@@ -31,6 +32,7 @@ Guides: [deployment](docs/guides/deployment.md), [browser security](docs/guides/
 | [`@appport/search`](packages/search) | The product: service, worker, CLI, keys and grants, rate limits and usage records, MCP Registry provider, REST + AppPort API, TypeScript client, UI widget. |
 | [`@appport/search-index`](packages/index) | Rebuildable search index projected from the ledger's change journal: generations, visibility partitions, deterministic query, discover, layered evidence. |
 | [`@appport/search-browser`](packages/browser) | Isolated Chromium whose every request is answered by the Retriever. Read-only, bounded, robots-aware. |
+| [`@appport/search-web`](packages/web) | General web search through a provider: a provider-neutral adapter contract (Brave adapter), a bounded gateway (timeouts, retries, rate limit, circuit breaker, transient cache), deterministic ranking, conservative dedup, and a benchmark harness. **Hosted resale is blocked pending provider authorization**; see [ADR 0005](docs/adr/0005-web-search-provider.md). |
 | [`@appport/search-ingest`](packages/ingest) | Pure protocol adapters (A2A, MCP Registry, OpenAPI, AppPort, llms.txt, api-catalog, HTML/JSON-LD), the discovery pipeline (runs, budgets, robots.txt, idempotent jobs, dead letters) and the publishing service. |
 
 All packages are private (unpublished).

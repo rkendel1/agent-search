@@ -1,0 +1,30 @@
+{
+  "name": "@appport/search-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AppPort Search general web search: a provider-neutral adapter contract, bounded and isolated provider calls, transient retention enforcement, and deterministic, explainable ranking. Provider output is never written to the ledger or index.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist/src"
+  ],
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-concurrency=1 dist/test/*.test.js",
+    "bench": "npm run build && node dist/src/bench-cli.js --corpus ../../benchmarks/web/corpus.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

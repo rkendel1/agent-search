@@ -1,0 +1,74 @@
+{
+  "version": "web-2026-12-09.1",
+  "judgedBy": "AI-drafted (coding assistant), pending human review",
+  "judgedAt": "2026-12-09",
+  "method": "Judgments are URL prefixes of pages that answer the query, graded 3 (the answer), 2 (highly relevant), 1 (relevant). They were drafted from general knowledge of well-known reference sites, without looking at any search provider's results, and have NOT yet been reviewed by a person. Unjudged results count as not relevant, so precision is a lower bound. 'current' and 'freshness' judgments decay: re-judge before reuse after a few months.",
+  "queries": [
+    { "id": "nav-nodejs-docs", "category": "navigational", "q": "node.js documentation", "judgments": [
+      { "prefix": "https://nodejs.org/docs/", "grade": 3 }, { "prefix": "https://nodejs.org/api/", "grade": 3 }, { "prefix": "https://nodejs.org/en/docs", "grade": 3 } ] },
+    { "id": "nav-mdn", "category": "navigational", "q": "mdn web docs", "judgments": [
+      { "prefix": "https://developer.mozilla.org/", "grade": 3 } ] },
+    { "id": "nav-rfc-editor", "category": "navigational", "q": "rfc editor", "judgments": [
+      { "prefix": "https://www.rfc-editor.org/", "grade": 3 } ] },
+
+    { "id": "fact-http-418", "category": "factual", "q": "what does http status 418 mean", "judgments": [
+      { "prefix": "https://www.rfc-editor.org/rfc/rfc2324", "grade": 3 }, { "prefix": "https://datatracker.ietf.org/doc/html/rfc2324", "grade": 3 },
+      { "prefix": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/418", "grade": 3 }, { "prefix": "https://en.wikipedia.org/wiki/Hyper_Text_Coffee_Pot_Control_Protocol", "grade": 2 } ] },
+    { "id": "fact-speed-of-light", "category": "factual", "q": "speed of light in vacuum metres per second", "judgments": [
+      { "prefix": "https://en.wikipedia.org/wiki/Speed_of_light", "grade": 3 }, { "prefix": "https://physics.nist.gov/cgi-bin/cuu/Value?c", "grade": 3 } ] },
+    { "id": "fact-ssh-port", "category": "factual", "q": "default port for ssh", "judgments": [
+      { "prefix": "https://www.iana.org/assignments/service-names-port-numbers", "grade": 2 }, { "prefix": "https://datatracker.ietf.org/doc/html/rfc4253", "grade": 2 },
+      { "prefix": "https://en.wikipedia.org/wiki/Secure_Shell", "grade": 2 } ] },
+
+    { "id": "current-node-lts", "category": "current", "q": "current node.js lts version", "freshWithinDays": 365, "judgments": [
+      { "prefix": "https://nodejs.org/en/about/previous-releases", "grade": 3 }, { "prefix": "https://github.com/nodejs/release", "grade": 3 },
+      { "prefix": "https://nodejs.org/en/download", "grade": 2 }, { "prefix": "https://endoflife.date/nodejs", "grade": 2 } ] },
+    { "id": "current-python-release", "category": "current", "q": "latest python release", "freshWithinDays": 365, "judgments": [
+      { "prefix": "https://www.python.org/downloads/", "grade": 3 }, { "prefix": "https://devguide.python.org/versions/", "grade": 2 }, { "prefix": "https://endoflife.date/python", "grade": 2 } ] },
+    { "id": "current-rust-release", "category": "current", "q": "rust latest stable release", "freshWithinDays": 120, "judgments": [
+      { "prefix": "https://blog.rust-lang.org/", "grade": 3 }, { "prefix": "https://releases.rs/", "grade": 2 }, { "prefix": "https://github.com/rust-lang/rust/releases", "grade": 2 } ] },
+
+    { "id": "docs-abortsignal-timeout", "category": "technical-docs", "q": "AbortSignal.timeout", "judgments": [
+      { "prefix": "https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static", "grade": 3 }, { "prefix": "https://nodejs.org/api/globals.html", "grade": 2 } ] },
+    { "id": "docs-postgres-jsonb", "category": "technical-docs", "q": "postgres jsonb operators", "judgments": [
+      { "prefix": "https://www.postgresql.org/docs/current/functions-json.html", "grade": 3 }, { "prefix": "https://www.postgresql.org/docs/", "grade": 1 } ] },
+    { "id": "docs-ts-satisfies", "category": "technical-docs", "q": "typescript satisfies operator", "judgments": [
+      { "prefix": "https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-9.html", "grade": 3 }, { "prefix": "https://www.typescriptlang.org/docs/", "grade": 1 } ] },
+
+    { "id": "lt-robots-rfc", "category": "long-tail", "q": "robots exclusion protocol RFC 9309 crawl rules", "judgments": [
+      { "prefix": "https://www.rfc-editor.org/rfc/rfc9309", "grade": 3 }, { "prefix": "https://datatracker.ietf.org/doc/html/rfc9309", "grade": 3 },
+      { "prefix": "https://developers.google.com/search/docs/crawling-indexing/robots/", "grade": 2 } ] },
+    { "id": "lt-sqlite-wal", "category": "long-tail", "q": "sqlite wal checkpoint starvation", "judgments": [
+      { "prefix": "https://www.sqlite.org/wal.html", "grade": 3 } ] },
+    { "id": "lt-ndcg", "category": "long-tail", "q": "normalized discounted cumulative gain definition", "judgments": [
+      { "prefix": "https://en.wikipedia.org/wiki/Discounted_cumulative_gain", "grade": 3 }, { "prefix": "https://nlp.stanford.edu/IR-book/", "grade": 2 } ] },
+
+    { "id": "amb-python", "category": "ambiguous", "q": "python", "judgments": [
+      { "prefix": "https://www.python.org/", "grade": 3 }, { "prefix": "https://en.wikipedia.org/wiki/Python_(programming_language)", "grade": 2 },
+      { "prefix": "https://en.wikipedia.org/wiki/Pythonidae", "grade": 2 }, { "prefix": "https://en.wikipedia.org/wiki/Monty_Python", "grade": 1 } ] },
+    { "id": "amb-mercury", "category": "ambiguous", "q": "mercury", "judgments": [
+      { "prefix": "https://en.wikipedia.org/wiki/Mercury_(planet)", "grade": 2 }, { "prefix": "https://en.wikipedia.org/wiki/Mercury_(element)", "grade": 2 },
+      { "prefix": "https://science.nasa.gov/mercury/", "grade": 2 }, { "prefix": "https://en.wikipedia.org/wiki/Mercury_(mythology)", "grade": 1 } ] },
+    { "id": "amb-swift", "category": "ambiguous", "q": "swift", "judgments": [
+      { "prefix": "https://www.swift.org/", "grade": 2 }, { "prefix": "https://developer.apple.com/swift/", "grade": 2 },
+      { "prefix": "https://www.swift.com/", "grade": 2 }, { "prefix": "https://en.wikipedia.org/wiki/Swift", "grade": 1 } ] },
+
+    { "id": "div-wcag", "category": "diversity", "q": "web accessibility guidelines", "judgments": [
+      { "prefix": "https://www.w3.org/WAI/standards-guidelines/wcag/", "grade": 3 }, { "prefix": "https://www.w3.org/TR/WCAG22/", "grade": 3 },
+      { "prefix": "https://developer.mozilla.org/en-US/docs/Web/Accessibility", "grade": 2 }, { "prefix": "https://www.section508.gov/", "grade": 2 },
+      { "prefix": "https://webaim.org/", "grade": 2 } ] },
+    { "id": "div-password-hashing", "category": "diversity", "q": "password hashing recommendations", "judgments": [
+      { "prefix": "https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html", "grade": 3 }, { "prefix": "https://pages.nist.gov/800-63-4/", "grade": 2 },
+      { "prefix": "https://www.rfc-editor.org/rfc/rfc9106", "grade": 2 }, { "prefix": "https://datatracker.ietf.org/doc/html/rfc9106", "grade": 2 } ] },
+    { "id": "div-climate-evidence", "category": "diversity", "q": "evidence for climate change", "judgments": [
+      { "prefix": "https://www.ipcc.ch/", "grade": 3 }, { "prefix": "https://science.nasa.gov/climate-change/", "grade": 2 },
+      { "prefix": "https://climate.nasa.gov/", "grade": 2 }, { "prefix": "https://www.climate.gov/", "grade": 2 } ] },
+
+    { "id": "fresh-openssl-advisory", "category": "freshness", "q": "openssl security advisory", "freshness": "month", "freshWithinDays": 31, "judgments": [
+      { "prefix": "https://openssl-library.org/news/vulnerabilities", "grade": 3 }, { "prefix": "https://www.openssl.org/news/", "grade": 3 }, { "prefix": "https://nvd.nist.gov/", "grade": 1 } ] },
+    { "id": "fresh-chrome-stable", "category": "freshness", "q": "chrome stable channel update", "freshness": "week", "freshWithinDays": 7, "judgments": [
+      { "prefix": "https://chromereleases.googleblog.com/", "grade": 3 } ] },
+    { "id": "fresh-node-release", "category": "freshness", "q": "node.js release announcement", "freshness": "month", "freshWithinDays": 31, "judgments": [
+      { "prefix": "https://nodejs.org/en/blog/release/", "grade": 3 }, { "prefix": "https://nodejs.org/en/blog/", "grade": 2 } ] }
+  ]
+}

@@ -9,6 +9,7 @@
     "packages/ingest",
     "packages/index",
     "packages/browser",
+    "packages/web",
     "packages/search"
   ],
   "scripts": {

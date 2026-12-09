@@ -24,15 +24,18 @@ type AuthorizationDecision = Awaited<ReturnType<ServiceAuthorizer["authorize"]>>
 
 export const APPLICATION_ID = "dev.appport.search";
 export const OPERATOR_ID = "operator:cli";
-export const PERMISSIONS = ["search.read", "search.ingest", "search.browse", "search.admin"] as const;
+export const PERMISSIONS = ["search.read", "search.web", "search.ingest", "search.browse", "search.admin"] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 /** Keys used from web pages may only read. */
-export const BROWSER_KEY_PERMISSIONS: readonly Permission[] = ["search.read"];
+/** A browser key is visible in page source: it may search (index, and the web when granted), nothing else. */
+export const BROWSER_KEY_PERMISSIONS: readonly Permission[] = ["search.read", "search.web"];
 
 export const searchExtension = defineServicesExtension({
   id: "search",
   capabilities: [
     { name: "search.read", operation: "query", effect: "observation", resource: "searchindex" },
+    // Web search spends the operator's provider quota and money: consequential, granted explicitly.
+    { name: "search.web", operation: "web", effect: "consequential", resource: "searchindex" },
     { name: "search.ingest", operation: "ingest", effect: "consequential", resource: "searchindex" },
     { name: "search.browse", operation: "browse", effect: "consequential", resource: "searchindex" },
     { name: "search.admin", operation: "admin", effect: "consequential", resource: "searchindex" },
@@ -173,7 +176,7 @@ export class KeyManager {
       return u.origin;
     });
     if (origins.length && permissions.some((p) => !BROWSER_KEY_PERMISSIONS.includes(p))) {
-      throw new AuthorityError("INVALID_ARGUMENT", "a key usable from browsers (with origins) may only have search.read");
+      throw new AuthorityError("INVALID_ARGUMENT", "a key usable from browsers (with origins) may only have search.read and search.web");
     }
     const rate = input.requestsPerMinute ?? this.#defaultRate;
     if (!Number.isInteger(rate) || rate < 1 || rate > 100_000) throw new AuthorityError("INVALID_ARGUMENT", "requestsPerMinute must be an integer from 1 to 100000");
