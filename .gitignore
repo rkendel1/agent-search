@@ -2,3 +2,5 @@ node_modules/
 dist/
 .feltdb/
 *.tgz
+.appport-search/
+.env

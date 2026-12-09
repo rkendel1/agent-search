@@ -13,4 +13,6 @@ jobs:
           node-version-file: .nvmrc
       - run: node -e "const [m]=process.versions.node.split('.');if(+m<24){console.error('Node 24+ required');process.exit(1)}"
       - run: npm ci
+      # The browser runtime and UI tests drive Chromium through playwright-core (pinned in package-lock).
+      - run: npx playwright-core install --with-deps chromium
       - run: npm test
