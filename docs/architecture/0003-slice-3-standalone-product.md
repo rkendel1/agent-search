@@ -49,7 +49,7 @@ Acceptance numbering follows the test names.
 | 13–16 | Browser renders JS, refuses blocked destinations and forms, evidence is distinguishable | #13–16; `browser.test.ts` (11); conformance test |
 | 18 | No model provider needed | #18: lockfile scan |
 | 19 | A failing provider is observable and leaves the index untouched | #19 |
-| — | Clean install on Node 24 | Fresh `git clone`, `npm ci`, full `npm test` **twice**, Node 24.22.3: 123/123 both times (core 37, retrieval 13, ingest 32, index 10, browser 12, search 19). The UI suite was also run 3 times in a row. |
+| — | Clean install on Node 24 | Fresh `git clone`, `npm ci`, full `npm test` **twice**, Node 24.22.3: 123/123 both times (core 37, retrieval 13, ingest 32, index 10, browser 12, search 19). The UI suite was also run 3 times in a row. GitHub Actions (Node from `.nvmrc`, Chromium installed by the CI step) passes 123/123 on `b655dbb`. |
 
 ### Designed, not built or not verified
 
@@ -59,7 +59,6 @@ Acceptance numbering follows the test names.
 - **Obscura behind an egress proxy**: noted only.
 - **Multi-host scaling**: depends on remote FeltDB.
 - **Rate limits across processes**: counters are per process; hourly budgets are durable.
-- **The CI browser step** (`npx playwright-core install --with-deps chromium`): written, not yet observed in a GitHub Actions run.
 
 ### Blocked or out of scope
 
