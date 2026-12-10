@@ -242,3 +242,13 @@ in the tests), marks no capability as verified, and Search never contacts a publ
 capability's endpoint with credentials or invokes it (0 credentialed requests and 0 capability
 calls across the publisher suite and the walkthrough). A publisher key cannot ingest, browse
 or administer, and a Search key is not a credential for any published application.
+
+## 10. Verification record
+
+| Check | Result |
+|---|---|
+| Full `npm test` (all workspaces) | 229 tests: 227 pass, 0 fail, 2 skipped (opt-in AuthBoundry conformance and the live test) |
+| Publisher suite repeated | 3 runs, 22/22 each |
+| AuthBoundry conformance (opt-in, real server at `b41ffaa`) | 10/10 |
+| Clean clone of `3e80d45`: `npm ci`, `npm test` | identical: 227 pass, 0 fail, 2 skipped |
+| Clean clone: `npm run build`, `node examples/publisher/walkthrough.mjs` | full workflow reproduced: published, org isolation holds, 0 credentials sent, 0 capability calls |
