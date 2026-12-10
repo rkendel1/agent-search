@@ -17,6 +17,69 @@
   }
   function path(id, rest) { return "/v1/admin/peers/" + encodeURIComponent(id) + (rest || ""); }
 
+  function renderIdentity(st) {
+    var t = $("identity"); t.textContent = "";
+    var id = st.identity;
+    t.appendChild(el("div", "row", "Identity document seq " + id.seq + " · issued " + id.issuedAt + " · current key " + id.currentKid));
+    t.appendChild(el("div", "row " + (st.custody.holdsCurrent ? "muted" : "err"), "Key custody: " + st.custody.kind + (st.custody.holdsCurrent ? " holds the current key." : " does NOT hold the current key: signing is unavailable and peers will refuse to sync. Restore the key file or use Recover.")));
+    id.keys.forEach(function (k) {
+      t.appendChild(el("div", "row", k.kid + " · " + k.status + " · " + k.fingerprint + " · active " + k.activatedAt + (k.retiredAt ? " · retired " + k.retiredAt : "") + (k.lostAt ? " · lost " + k.lostAt : "") + (k.compromisedAt ? " · compromised " + k.compromisedAt : "") + (k.link ? " · linked from " + k.link.from : "")));
+    });
+    t.appendChild(el("div", "row muted", "Give the current fingerprint to each peer's operator over a channel you trust. Private keys are never shown."));
+    var a = el("div", "actions");
+    a.appendChild(button("Rotate (planned)", function () { if (!window.confirm("Create a new signing key linked from the current one? The current key is retired; its past signatures stay valid.")) return Promise.resolve(); return api("POST", "/v1/admin/federation/signing/rotate", { confirm: true }); }));
+    id.keys.filter(function (k) { return k.status === "active" && k.kid !== id.currentKid; }).forEach(function (k) {
+      a.appendChild(button("Retire " + k.kid, function () { return api("POST", "/v1/admin/federation/signing/retire", { kid: k.kid }); }));
+    });
+    a.appendChild(button("Declare current key compromised", function () {
+      var r = window.prompt("EMERGENCY. The current key will be marked compromised and replaced by a key it does NOT link to; every peer must approve the new fingerprint out of band. Reason:");
+      if (r === null) return Promise.resolve();
+      return api("POST", "/v1/admin/federation/signing/compromise", { kid: id.currentKid, confirm: true, reason: r || undefined });
+    }));
+    a.appendChild(button("Recover lost key", function () {
+      var r = window.prompt("Only if the current private key is lost (not disclosed). A new unlinked key replaces it; every peer must re-approve. Reason:");
+      if (r === null) return Promise.resolve();
+      return api("POST", "/v1/admin/federation/signing/recover", { confirm: true, reason: r || undefined });
+    }));
+    t.appendChild(a);
+    t.appendChild(toggleIn("Key history", function () { return Promise.resolve(el("pre", null, JSON.stringify(st.events, null, 2))); }, t));
+  }
+
+  function renderTrust(p, box) {
+    var t = p.trust; if (!t) return;
+    var d = el("div", "row");
+    d.appendChild(el("span", null, "Trust: "));
+    d.appendChild(el("span", "state" + (t.state === "trusted" ? "" : " warn"), t.state));
+    d.appendChild(el("span", "muted", (t.pinnedFingerprint ? " · pinned " + t.pinnedFingerprint : " · no fingerprint pinned") + (t.signedSince ? " · signed since " + t.signedSince : " · never seen signing") + (p.status.protocolVersion ? " · protocol v" + p.status.protocolVersion : "")));
+    box.appendChild(d);
+    t.keys.forEach(function (k) { box.appendChild(el("div", "row muted", "  key " + k.kid + " · " + k.status + " · " + k.fingerprint + " · " + k.source + (k.compromisedAt ? " · compromised from " + k.compromisedAt : ""))); });
+    if (t.candidate) {
+      var c = el("div", "row warn", "Key awaiting your decision: " + t.candidate.kid + " · " + t.candidate.fingerprint + " · " + (t.candidate.linked ? "linked from a key you trust" : "NOT linked from any key you trust") + " — " + t.candidate.reason + ". Confirm the fingerprint with the peer's operator out of band before approving.");
+      box.appendChild(c);
+    }
+    if (p.removedAt) return;
+    var a = el("div", "actions");
+    if (t.candidate) {
+      a.appendChild(button("Approve key…", function () {
+        var fp = window.prompt("Type or paste the fingerprint the peer's operator gave you (it must equal the candidate's):");
+        if (!fp) return Promise.resolve();
+        return api("POST", path(p.id, "/trust"), { action: "approve", fingerprint: fp.trim() });
+      }));
+      a.appendChild(button("Reject key", function () { return api("POST", path(p.id, "/trust"), { action: "reject" }); }));
+    }
+    if (t.state === "trusted") a.appendChild(button("Suspend trust", function () { return api("POST", path(p.id, "/trust"), { action: "suspend" }); }));
+    if (t.state === "suspended") a.appendChild(button("Resume trust", function () { return api("POST", path(p.id, "/trust"), { action: "resume" }); }));
+    if (t.state !== "revoked") a.appendChild(button("Revoke trust", function () { if (!window.confirm("Revoke trust in every key of " + p.name + "? Everything they signed is withheld from search.")) return Promise.resolve(); return api("POST", path(p.id, "/trust"), { action: "revoke" }); }));
+    t.keys.filter(function (k) { return k.status === "trusted" || k.status === "retired"; }).forEach(function (k) {
+      a.appendChild(button("Key " + k.kid + " compromised…", function () {
+        var since = window.prompt("Treat records received from this time on as signed after compromise (ISO time; empty = now):");
+        if (since === null) return Promise.resolve();
+        return api("POST", path(p.id, "/trust"), since ? { action: "compromise", kid: k.kid, since: since } : { action: "compromise", kid: k.kid });
+      }));
+    });
+    box.appendChild(a);
+  }
+
   function renderPeer(p) {
     var box = el("div", "pub");
     box.appendChild(el("div", "row", p.name + " · " + p.baseUrl + " · " + p.networkId + (p.networkName ? " (" + p.networkName + ")" : "")));
@@ -35,6 +98,18 @@
       pol.appendChild(select(["required", "not required"], p.policy.requireLocalVerification ? "required" : "not required", function (v) { return api("POST", path(p.id), { policy: { requireLocalVerification: v === "required" } }); }));
     }
     box.appendChild(pol);
+    var leg = el("div", "row"); leg.appendChild(el("span", null, "Unsigned (protocol v1) records "));
+    if (p.removedAt) leg.appendChild(el("span", null, p.policy.legacyUnsigned));
+    else {
+      leg.appendChild(select(["refuse", "quarantine", "permit"], p.policy.legacyUnsigned, function (v) {
+        if (v !== "refuse" && !window.confirm("Accept unsigned records from " + p.name + "? Nothing will prove which network published them. This is recorded in the peer's trust history.")) return Promise.resolve();
+        return api("POST", path(p.id), { policy: { legacyUnsigned: v } });
+      }));
+      leg.appendChild(el("span", null, " linked rotations "));
+      leg.appendChild(select(["approve each", "accept automatically"], p.policy.acceptLinkedRotations ? "accept automatically" : "approve each", function (v) { return api("POST", path(p.id), { policy: { acceptLinkedRotations: v === "accept automatically" } }); }));
+    }
+    box.appendChild(leg);
+    renderTrust(p, box);
     var a = el("div", "actions");
     if (!p.removedAt) {
       a.appendChild(button(p.enabled ? "Disable" : "Enable", function () { return api("POST", path(p.id), { enabled: !p.enabled }); }));
@@ -53,6 +128,7 @@
     return box;
   }
 
+  function toggleIn(label, make, box) { var a = el("div", "actions"); a.appendChild(toggle(label, make, box)); return a; }
   function toggle(label, make, box) {
     var shown = null; var b = el("button", null, label); b.type = "button";
     b.addEventListener("click", function () { msg(""); if (shown) { box.removeChild(shown); shown = null; return; } make().then(function (d) { shown = d; box.appendChild(d); }, function (e) { msg(e.message); }); });
@@ -65,7 +141,10 @@
     d.appendChild(el("div", "row", ((rec.resource && rec.resource.claims && rec.resource.claims.name) || i.remotePublicationId) + " · " + ((rec.resource && rec.resource.canonicalUrl) || "") + " · from " + i.networkId));
     d.appendChild(el("div", "row", "Status: " + i.status + (i.lifecycle ? " · remote lifecycle " + i.lifecycle : "") + (i.localHold ? " · withheld here: " + i.localHold.reason : "") + (i.resourceId ? " · local resource " + i.resourceId : "")));
     if (rec.publisher) d.appendChild(el("div", "row muted", "Publisher (as the peer reports it): " + rec.publisher.name + " (" + rec.publisher.id + ", ownership " + rec.publisher.ownership.status + " at " + rec.network.name + ")"));
-    if (i.rejection) d.appendChild(el("div", "row err", "Rejected " + i.rejection.at + ": " + i.rejection.reason));
+    if (i.signature) d.appendChild(el("div", "row muted", "Signature: verified by this installation with key " + i.signature.kid + " (" + i.signature.fingerprint + ") at " + i.signature.receivedAt + ". This proves the sending network, not the content's truth."));
+    else if (i.legacy) d.appendChild(el("div", "row warn", "UNSIGNED: received " + i.legacy.receivedAt + " under legacy policy " + i.legacy.policy + ". Nothing proves which network published it."));
+    if (i.pendingSignature) d.appendChild(el("div", "row muted", "Held revision is signed with key " + i.pendingSignature.kid + "."));
+    if (i.rejection) d.appendChild(el("div", "row err", "Rejected " + i.rejection.at + " [" + (i.rejection.code || "?") + "]: " + i.rejection.reason + (i.rejection.kid ? " · key " + i.rejection.kid : "") + ". Accepted state was not changed."));
     if (i.pending) d.appendChild(el("div", "row muted", "Waiting for review: revision " + i.pending.revision + (i.applied ? " (an update; revision " + i.applied.revision + " stays recorded meanwhile)" : " (new)")));
     if (actions && i.pending) {
       var a = el("div", "actions");
@@ -83,8 +162,9 @@
   }
 
   function load() {
-    return Promise.all([api("GET", "/v1/admin/federation"), api("GET", "/v1/admin/peers"), api("GET", "/v1/admin/imports?status=pending-review"), api("GET", "/v1/admin/imports?status=rejected")]).then(function (r) {
+    return Promise.all([api("GET", "/v1/admin/federation"), api("GET", "/v1/admin/peers"), api("GET", "/v1/admin/imports?status=pending-review"), api("GET", "/v1/admin/imports?status=rejected"), api("GET", "/v1/admin/federation/signing")]).then(function (r) {
       var n = r[0];
+      renderIdentity(r[4]);
       $("who").textContent = "This installation: " + n.network.name + " · " + n.network.id + " · protocol " + n.protocol + " v" + n.version + " · " + n.publications + " public publication(s) exported (give the network id to a peer's operator out of band)";
       $("app").hidden = false;
       var peers = $("peers"); peers.textContent = "";
@@ -100,6 +180,7 @@
     ev.preventDefault(); msg("");
     var body = { name: $("p-name").value.trim(), baseUrl: $("p-url").value.trim(), networkId: $("p-net").value.trim() };
     var env = $("p-env").value.trim(); if (env) body.credentialEnv = env;
+    var fp = $("p-fp").value.trim(); if (fp) body.fingerprint = fp;
     api("POST", "/v1/admin/peers", body).then(load, function (e) { msg(e.message); });
   });
 })();

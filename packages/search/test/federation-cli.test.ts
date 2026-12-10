@@ -69,6 +69,7 @@ after(async () => {
 });
 
 let peerId = "";
+let aFp = "";
 
 test("federation info and key create on A", async () => {
   const info = JSON.parse((await A("federation", "info", "--json")).stdout);
@@ -84,6 +85,15 @@ test("federation info and key create on A", async () => {
   assert.deepEqual(k.key.origins, []);
   fedKey = k.secret;
   assert.equal((await A("federation", "key", "create")).code, 1, "--name required");
+  // Slice 10: the signing identity, public keys only.
+  const id = JSON.parse((await A("federation", "identity", "--json")).stdout);
+  assert.equal(id.identity.networkId, aNet);
+  assert.equal(id.custody.holdsCurrent, true);
+  aFp = id.identity.keys[0].fingerprint;
+  const idHuman = (await A("federation", "identity")).stdout;
+  assert.match(idHuman, /Private keys are never shown/);
+  assert.ok(!/PRIVATE KEY|"d":/.test(idHuman + JSON.stringify(id)), "no private key material");
+  assert.match(human, new RegExp(`fingerprint ${aFp.replace(":", ":")}`));
 });
 
 test("peer add/list/show/enable/policy/sync/syncs/imports/remove on B", async () => {
@@ -93,12 +103,26 @@ test("peer add/list/show/enable/policy/sync/syncs/imports/remove on B", async ()
   const added = JSON.parse((await B("peer", "add", "--name", "Installation A", "--url", `http://127.0.0.1:${aPort}`, "--network-id", aNet, "--credential-env", "PEER_A_KEY", "--json")).stdout);
   peerId = added.id;
   assert.equal(added.enabled, false, "added disabled");
-  assert.deepEqual(added.policy, { newPublications: "review", updates: "review", visible: false, requireLocalVerification: true }, "least permissive by default");
+  assert.deepEqual(added.policy, { newPublications: "review", updates: "review", visible: false, requireLocalVerification: true, legacyUnsigned: "refuse", acceptLinkedRotations: false }, "least permissive by default");
+  assert.equal(added.trust.state, "pending", "registered without a fingerprint: nothing is trusted yet");
   assert.match((await B("peer", "list")).stdout, new RegExp(peerId));
   assert.equal((await B("peer", "sync", peerId)).stdout.trim().startsWith("skipped"), true, "disabled peers are not synced");
   await B("peer", "enable", peerId);
   const pol = await B("peer", "policy", peerId, "--new", "automatic", "--visible", "true");
   assert.equal(pol.code, 0, pol.stderr);
+  // First contact: the key A presents is fetched, not trusted. The sync stops at the trust gate.
+  const gated = await B("peer", "sync", peerId);
+  assert.equal(gated.code, 1, gated.stdout);
+  assert.match(gated.stdout, /trust-pending/);
+  const pendingShow = (await B("peer", "show", peerId)).stdout;
+  assert.match(pendingShow, new RegExp(`CANDIDATE .* ${aFp}`));
+  // A wrong fingerprint trusts nothing; the one A's operator gave out does.
+  const wrong = await B("peer", "trust", peerId, "approve", "--fingerprint", "sha256:" + "0".repeat(64));
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.stderr, /does not match/);
+  const approved = JSON.parse((await B("peer", "trust", peerId, "approve", "--fingerprint", aFp, "--json")).stdout);
+  assert.equal(approved.trust.state, "trusted");
+  assert.equal(approved.trust.keys[0].fingerprint, aFp);
   const sync = await B("peer", "sync", peerId);
   assert.equal(sync.code, 0, sync.stdout + sync.stderr);
   assert.match(sync.stdout, /^ok: 1 page\(s\); received 0/);
@@ -107,7 +131,17 @@ test("peer add/list/show/enable/policy/sync/syncs/imports/remove on B", async ()
   assert.equal(shown.peer.networkName, "Installation A");
   assert.equal(shown.peer.policy.newPublications, "automatic");
   assert.equal(shown.peer.policy.updates, "review", "unchanged parts of the policy are kept");
-  assert.deepEqual(shown.peer.history.map((h: { action: string }) => h.action), ["added", "enabled", "updated"]);
+  assert.deepEqual(shown.peer.history.map((h: { action: string }) => h.action).filter((a: string) => !a.startsWith("trust.")), ["added", "enabled", "updated"]);
+  assert.match((await B("peer", "show", peerId)).stdout, /trust {3}trusted/);
+  // A rotates while running (the CLI and the server share A's key custody); B sees a linked key and waits for approval.
+  const rot = await A("federation", "key", "rotate");
+  assert.equal(rot.code, 0, rot.stderr);
+  assert.match(rot.stdout, /linked from the previous key/);
+  const newFp = /fingerprint (sha256:[a-f0-9]{64})/.exec(rot.stdout)![1]!;
+  const held = await B("peer", "sync", peerId);
+  assert.match(held.stdout, /key-change-pending/);
+  assert.equal((await B("peer", "trust", peerId, "approve", "--fingerprint", newFp)).code, 0);
+  assert.match((await B("peer", "show", peerId)).stdout, /retired/);
   assert.match((await B("peer", "syncs", peerId)).stdout, /operator {2}ok/);
   assert.equal((await B("peer", "imports", peerId)).code, 0);
   // A's operator resets A's feed (e.g. after a restore): B's cursor expires and B starts again.

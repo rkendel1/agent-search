@@ -5,7 +5,7 @@ import { createServices } from "@appport/services";
 import { BrowserRuntime } from "@appport/search-browser";
 import { ResourceLedger } from "@appport/search-core";
 import { IndexProjector, IndexReader, SearchApi, readState } from "@appport/search-index";
-import { DiscoveryService, FederationFeed, FederationService, PublicationService, PublishingService, VerificationService } from "@appport/search-ingest";
+import { DiscoveryService, FederationFeed, FederationService, FileKeyCustody, MemoryKeyCustody, readSignature, PublicationService, PublishingService, VerificationService } from "@appport/search-ingest";
 import { DestinationPolicy, Retriever, WebNetworkAdapter } from "@appport/search-retrieval";
 import { BRAVE_TERMS_VERSION, ProviderGateway, boundedHttp, braveProvider, type ProviderHttp, type WebSearchProvider } from "@appport/search-web";
 import { KeyManager, OPERATOR_ID, APPLICATION_ID, localPolicyAuthorizer, searchExtension } from "./authority.js";
@@ -135,7 +135,7 @@ export class SearchRuntime {
     this.publishing = new PublishingService({ ledger: this.ledger, services: this.services as never, retriever: this.retriever, ...(options.now ? { now: options.now } : {}) });
     const loopbackOrigins = new Set(config.devLoopbackPorts.flatMap((p) => [`http://127.0.0.1:${p}`, `http://localhost:${p}`, `http://[::1]:${p}`]));
     this.verification = new VerificationService({ ledger: this.ledger, discovery: this.discovery, ...(options.now ? { now: options.now } : {}), ...(options.verificationLimits ? { limits: options.verificationLimits } : {}) });
-    this.feed = new FederationFeed({ ledger: this.ledger, ...(options.now ? { now: options.now } : {}), ...(options.federationLimits ? { limits: options.federationLimits } : {}), ...(config.networkName ? { networkName: config.networkName } : {}) });
+    this.feed = new FederationFeed({ ledger: this.ledger, custody: config.storage === "memory" ? new MemoryKeyCustody() : new FileKeyCustody(join(config.dataDir, "federation-keys.json")), ...(options.now ? { now: options.now } : {}), ...(options.federationLimits ? { limits: options.federationLimits } : {}), ...(config.networkName ? { networkName: config.networkName } : {}) });
     this.federation = new FederationService({
       ledger: this.ledger,
       retriever: this.retriever,
@@ -165,7 +165,10 @@ export class SearchRuntime {
       reader: this.reader,
       projector: this.projector,
       ...(options.now ? { now: options.now } : {}),
-      federationPolicy: () => this.federation.readerPolicy(),
+      federationPolicy: async () => {
+        const p = await this.federation.readerPolicy();
+        return { hidden: p.hidden, requireVerified: p.requireVerified, signature: (peerId: string, sig: { kid: string; receivedAt: string } | undefined) => readSignature(p.peers.get(peerId), sig) };
+      },
       peerStatus: async (id) => {
         const p = await this.federation.getPeer(id).catch(() => null);
         return p ? { name: p.name, state: p.status.state, enabled: p.enabled, removed: !!p.removedAt, ...(p.status.lastSuccessAt ? { lastSuccessAt: p.status.lastSuccessAt } : {}), ...(p.status.lastAttemptAt ? { lastAttemptAt: p.status.lastAttemptAt } : {}) } : null;

@@ -95,6 +95,40 @@ For an import, the receiver reports two views side by side and never merges them
 
 Ranking and `requireLocalVerification` use only the local view.
 
+## Signature evidence (Slice 10)
+
+- A third, separate view for imports: this installation's check that the originating
+  network's key signed the bytes it received.
+- It is stored in the same append-only verification ledger:
+  - dimension `provenance`;
+  - target `federation:signature`;
+  - method `search.verify.federation-signature`;
+  - evidence: kid, fingerprint, signature, sha256 of exactly the signed bytes, revision,
+    receipt time and identity seq.
+- The dimension has **no label and no ranking weight**. Signed and unsigned imports rank the
+  same.
+- How the evidence *reads* is decided at read time from current peer trust: `valid-current`,
+  `valid-historical`, `key-compromised`, `signed-after-compromise`, `revoked`, `key-unknown`
+  or `legacy-unsigned`.
+  - A later trust change (a compromise, a revocation) changes the reading, and can withhold
+    the import from search.
+  - It never rewrites or deletes the evidence.
+- A signature proves which network sent a record. It is never evidence that the record is
+  true, that its publisher is who it says, or that anything is safe. See
+  [signed records](federation/signed-records.md).
+
+## Publication identity boundary (Slice 10)
+
+- Every registration is created under one ledger rule:
+  - the registrant is a publisher acting as itself;
+  - it holds a current **origin proof** (collection `origin_proofs`, one per publisher and
+    origin, with bounded history) for an origin of the resource, or it already holds the
+    resource's identifier;
+  - the resource is not federation-only.
+- Origin proofs are written only by the existing ownership checks: publication HTTP/DNS
+  challenges, revalidation, revocation and the library origin challenge.
+- The proof is evidence of control of an origin at a time. It is not a verification label.
+
 ## Ranking
 
 See [guides/verification.md](guides/verification.md#ranking). Evidence changes scores within

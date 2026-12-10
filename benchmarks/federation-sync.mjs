@@ -3,6 +3,8 @@
 // Peers are real HTTP servers on loopback (host names *.test resolve to 127.0.0.1) serving
 // well-formed federation pages; records go through the receiver's full path: fetch, bounds,
 // checkRecord, ledger observation under the peer's network, imports, cursor saves.
+// Since Slice 10 these feeds are unsigned (version 1), received under an explicit legacy permit;
+// benchmarks/federation-signing.mjs measures the signed path.
 // Not included: the receiver's independent verification of each import (VerificationService
 // enrollment), which runs later on its own schedule and is measured by publication-tick.mjs.
 // Scenarios:
@@ -72,7 +74,7 @@ function receiver(limits = {}) {
   return { ledger, fed };
 }
 async function addPeer(fed, host, net, p = port) {
-  const peer = await fed.addPeer({ name: host, baseUrl: `http://${host}:${p}`, networkId: net, credentialEnv: "BENCH_KEY", policy: { newPublications: "automatic", updates: "automatic", visible: true } }, "operator:bench");
+  const peer = await fed.addPeer({ name: host, baseUrl: `http://${host}:${p}`, networkId: net, credentialEnv: "BENCH_KEY", policy: { newPublications: "automatic", updates: "automatic", visible: true, legacyUnsigned: "permit" } }, "operator:bench");
   return fed.setEnabled(peer.id, true, "operator:bench");
 }
 const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];

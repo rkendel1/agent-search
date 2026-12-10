@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ResourceLedger, ResourceView, Viewer } from "@appport/search-core";
-import { VERIFICATION_DIMENSIONS, VERIFICATION_LABELS, visibilityOfScope } from "@appport/search-core";
+import { LABELLED_DIMENSIONS, VERIFICATION_LABELS, visibilityOfScope } from "@appport/search-core";
 import { termFrequencies } from "./text.js";
 
 /** Bump when the projection or the analyzer changes: the index must then be rebuilt. */
@@ -141,6 +141,11 @@ export interface FederationOrigin {
   remoteLifecycle?: string;
   publisher?: { id: string; name?: string; ownership?: string };
   receivedAt?: string;
+  /** Slice 10: the key whose signature this installation verified, and when it received that record. Absent: received unsigned (version 1). */
+  signingKid?: string;
+  signingFingerprint?: string;
+  signedReceivedAt?: string;
+  protocolVersion?: number;
 }
 
 /** The federation origin of a resource, from the import's provenance statements. */
@@ -156,6 +161,13 @@ export function federationOrigin(d: Record<string, unknown>): FederationOrigin |
   if (s(p["remotePublicationId"])) o.remotePublicationId = s(p["remotePublicationId"])!;
   if (s(p["lifecycle"])) o.remoteLifecycle = s(p["lifecycle"])!;
   if (s(p["receivedAt"])) o.receivedAt = s(p["receivedAt"])!;
+  const sig = p["signature"];
+  if (isObj(sig)) {
+    if (s(sig["kid"], 100)) o.signingKid = s(sig["kid"], 100)!;
+    if (s(sig["fingerprint"], 100)) o.signingFingerprint = s(sig["fingerprint"], 100)!;
+    if (s(sig["receivedAt"], 40)) o.signedReceivedAt = s(sig["receivedAt"], 40)!;
+    if (typeof sig["protocolVersion"] === "number") o.protocolVersion = sig["protocolVersion"];
+  }
   if (isObj(pub) && typeof pub["id"] === "string") o.publisher = { id: pub["id"].slice(0, 200), ...(s(pub["name"]) ? { name: s(pub["name"])! } : {}), ...(isObj(pub["ownership"]) && s(pub["ownership"]["status"]) ? { ownership: s(pub["ownership"]["status"])! } : {}) };
   return o;
 }
@@ -299,7 +311,7 @@ export async function projectResource(ledger: ResourceLedger, resourceId: string
   const capability = view.resource.type === "capability" ? capabilityFacet(d) : undefined;
   const native = nativeIdentity(d);
   const labelExpiry: Record<string, string | null> = {};
-  for (const dim of VERIFICATION_DIMENSIONS) {
+  for (const dim of LABELLED_DIMENSIONS) {
     const verified = Object.values(view.evidence.dimensions[dim].targets).filter((t) => t.state === "verified");
     if (!verified.length) continue;
     labelExpiry[VERIFICATION_LABELS[dim]] = verified.some((t) => !t.expiresAt) ? null : verified.map((t) => t.expiresAt!).sort().at(-1)!;

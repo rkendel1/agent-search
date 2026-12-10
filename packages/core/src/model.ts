@@ -298,7 +298,14 @@ export interface RelationshipRecord {
   scopeKey: string;
 }
 
-export const VERIFICATION_DIMENSIONS = ["ownership", "endpoint", "protocol", "capability", "corroboration"] as const;
+/**
+ * "provenance": this installation's check of a signature on a record a federation peer sent
+ * (Slice 10). It says the network's key signed those bytes, nothing about the resource, so it
+ * produces no label and no ranking signal (see LABELLED_DIMENSIONS).
+ */
+export const VERIFICATION_DIMENSIONS = ["ownership", "endpoint", "protocol", "capability", "corroboration", "provenance"] as const;
+/** Dimensions that produce a verification label. */
+export const LABELLED_DIMENSIONS = ["ownership", "endpoint", "protocol", "capability", "corroboration"] as const;
 export type VerificationDimension = (typeof VERIFICATION_DIMENSIONS)[number];
 /**
  * The result of one check.

@@ -1,5 +1,6 @@
 import {
   VERIFICATION_DIMENSIONS,
+  LABELLED_DIMENSIONS,
   type ResourceStatus,
   type StatementRecord,
   type VerificationDimension,
@@ -41,7 +42,7 @@ export interface EvidenceSummary {
   labels: string[];
 }
 
-export const VERIFICATION_LABELS: Readonly<Record<VerificationDimension, string>> = {
+export const VERIFICATION_LABELS: Readonly<Record<(typeof LABELLED_DIMENSIONS)[number], string>> = {
   ownership: "ownership-verified",
   endpoint: "endpoint-verified",
   protocol: "protocol-verified",
@@ -114,11 +115,11 @@ export function summarizeEvidence(input: {
 
   const labels: string[] = [];
   if (declaredBy.length > 0) labels.push("self-declared");
-  for (const d of VERIFICATION_DIMENSIONS) {
+  for (const d of LABELLED_DIMENSIONS) {
     const s = dimensions[d];
     if (Object.values(s.targets).some((t) => t.state === "verified")) labels.push(VERIFICATION_LABELS[d]);
   }
-  if (!VERIFICATION_DIMENSIONS.some((d) => labels.includes(VERIFICATION_LABELS[d]))) labels.push("unverified");
+  if (!LABELLED_DIMENSIONS.some((d) => labels.includes(VERIFICATION_LABELS[d]))) labels.push("unverified");
   // A check of the published contract that ran and did not pass, at its latest attempt.
   const failedTargets = (["protocol", "capability"] as const).flatMap((d) => Object.entries(dimensions[d].targets).filter(([, t]) => t.state === "failed").map(([target]) => target));
   if (failedTargets.some((t) => !t.endsWith(":declared-consistency"))) labels.push("verification-failed");

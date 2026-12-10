@@ -141,6 +141,7 @@ function toAppPortError(e: unknown): AppPortError {
         return new AppPortError("CONFLICT", e.message, { details });
       case "federation.CURSOR_EXPIRED":
       case "federation.INVALID_CURSOR":
+      case "federation.SIGNING_KEY_MISSING":
         return new AppPortError(e.code, e.message, { details });
       default:
         return errors.invalidInput(e.message, details);
@@ -183,7 +184,7 @@ function toAppPortError(e: unknown): AppPortError {
 }
 
 /** Extension error codes and their HTTP statuses, for both REST and the AppPort HTTP binding. */
-export const ERROR_STATUS: Readonly<Record<string, number>> = { "federation.CURSOR_EXPIRED": 410, "federation.INVALID_CURSOR": 400, "search.CURSOR_STALE": 409, "search.UNAVAILABLE": 503, "search.BUDGET_EXHAUSTED": 429, "search.CHALLENGE_FAILED": 422 };
+export const ERROR_STATUS: Readonly<Record<string, number>> = { "federation.SIGNING_KEY_MISSING": 503, "federation.CURSOR_EXPIRED": 410, "federation.INVALID_CURSOR": 400, "search.CURSOR_STALE": 409, "search.UNAVAILABLE": 503, "search.BUDGET_EXHAUSTED": 429, "search.CHALLENGE_FAILED": 422 };
 
 function pageView(p: PageCapture, includeHtml: boolean) {
   const { renderedHtml, screenshot, ...rest } = p;
@@ -680,8 +681,17 @@ export function createSearchApplication(deps: AppDeps) {
     const POLICY = {
       type: "object",
       additionalProperties: false,
-      properties: { newPublications: { type: "string", enum: ["ignore", "review", "automatic"] }, updates: { type: "string", enum: ["review", "automatic"] }, visible: { type: "boolean" }, requireLocalVerification: { type: "boolean" } },
+      properties: {
+        newPublications: { type: "string", enum: ["ignore", "review", "automatic"] },
+        updates: { type: "string", enum: ["review", "automatic"] },
+        visible: { type: "boolean" },
+        requireLocalVerification: { type: "boolean" },
+        legacyUnsigned: { type: "string", enum: ["refuse", "quarantine", "permit"] },
+        acceptLinkedRotations: { type: "boolean" },
+      },
     };
+    const FINGERPRINT = { type: "string", pattern: "^sha256:[a-f0-9]{64}$" };
+    const KID = { type: "string", minLength: 1, maxLength: 100 };
     capabilities.push(
       federateCap("search.federation.info", "This network's identity, protocol versions and limits. Read-only.", obj({}), () => feed.info()),
       federateCap(
@@ -690,8 +700,14 @@ export function createSearchApplication(deps: AppDeps) {
         obj({ cursor: { type: "string", maxLength: 500 }, limit: { type: "integer", minimum: 1, maximum: 100 } }),
         (i: { cursor?: string; limit?: number }) => feed.changes(i),
       ),
+      federateCap("search.federation.identity", "This network's signed identity document: its network id, current and previous public keys with their status, and rotation links. Public keys only. Verify it against a fingerprint obtained out of band; fetching it trusts nothing.", obj({}), () => feed.identity()),
       federateCap("search.federation.publication", "One exported publication by id. Anything not in the public feed is not found.", obj({ id: { type: "string", minLength: 1, maxLength: 100 } }, ["id"]), (i: { id: string }) => feed.publication(i.id)),
       adminCap("search.admin.federation.network", "Operator: this installation's network identity (give the id to a peer's operator out of band) and feed state.", obj({}), () => feed.info()),
+      adminCap("search.admin.federation.signing.status", "Operator: this installation's signing identity: the public identity document, whether key custody holds the current key, and the key history. Private keys are never returned.", obj({}), () => feed.keyStatus()),
+      adminCap("search.admin.federation.signing.rotate", "Operator: planned key rotation. A new key, linked from the current one by its signature; the old key is retired (its past signatures stay valid). Peers approve the new key, or accept linked rotations by policy.", obj({ confirm: { type: "boolean", const: true } }, ["confirm"]), async () => ({ identity: await feed.rotateKey(OPERATOR_ID) })),
+      adminCap("search.admin.federation.signing.retire", "Operator: retire a previous key that is still marked active. Its past signatures stay valid.", obj({ kid: KID }, ["kid"]), async (i: { kid: string }) => ({ identity: await feed.retireKey(i.kid, OPERATOR_ID) })),
+      adminCap("search.admin.federation.signing.compromise", "Operator, emergency: declare a key compromised. If it is the current key, a new key is created that the compromised key does not link to; every peer must approve its fingerprint out of band.", obj({ kid: KID, reason: { type: "string", maxLength: 300 }, confirm: { type: "boolean", const: true } }, ["kid", "confirm"]), async (i: { kid: string; reason?: string }) => ({ identity: await feed.declareCompromise(i.kid, OPERATOR_ID, i.reason) })),
+      adminCap("search.admin.federation.signing.recover", "Operator: the current private key is lost (not disclosed). Creates an unlinked replacement and marks the old key lost; every peer must approve the new fingerprint out of band. Refused while the key is held.", obj({ reason: { type: "string", maxLength: 300 }, confirm: { type: "boolean", const: true } }, ["confirm"]), async (i: { reason?: string }) => ({ identity: await feed.recoverLostKey(OPERATOR_ID, i.reason) })),
       adminCap("search.admin.federation.keys.create", "Operator: issue a federation key for a peer installation (search.federate only, public scope). The secret is shown once; give it to the peer's operator.", obj({ name: { type: "string", minLength: 1, maxLength: 100 } }, ["name"]), async (i: { name: string }) => {
         const r = await deps.keys.create({ name: i.name, owner: `peer:${i.name.slice(0, 80)}`, permissions: [...FEDERATION_KEY_PERMISSIONS], scopes: ["public"] });
         return { secret: r.secret, key: r.grant };
@@ -699,9 +715,9 @@ export function createSearchApplication(deps: AppDeps) {
       adminCap(
         "search.admin.peers.add",
         "Operator: register a peer installation, pinned to the network id its operator gave you. Added disabled, with the least permissive policy unless given; the credential is the name of an environment variable, never the key.",
-        obj({ name: { type: "string", minLength: 1, maxLength: 100 }, baseUrl: { type: "string", minLength: 1, maxLength: 500 }, networkId: { type: "string", minLength: 1, maxLength: 80 }, credentialEnv: { type: "string", maxLength: 100 }, policy: POLICY, intervalMinutes: { type: "number", minimum: 1, maximum: 10080 }, enabled: { type: "boolean" } }, ["name", "baseUrl", "networkId"]),
-        async (i: { name: string; baseUrl: string; networkId: string; credentialEnv?: string; policy?: Record<string, unknown>; intervalMinutes?: number; enabled?: boolean }) => {
-          const p = await fed.addPeer({ name: i.name, baseUrl: i.baseUrl, networkId: i.networkId, ...(i.credentialEnv ? { credentialEnv: i.credentialEnv } : {}), ...(i.policy ? { policy: i.policy as never } : {}), ...(i.intervalMinutes ? { intervalMinutes: i.intervalMinutes } : {}) }, OPERATOR_ID);
+        obj({ name: { type: "string", minLength: 1, maxLength: 100 }, baseUrl: { type: "string", minLength: 1, maxLength: 500 }, networkId: { type: "string", minLength: 1, maxLength: 80 }, credentialEnv: { type: "string", maxLength: 100 }, policy: POLICY, intervalMinutes: { type: "number", minimum: 1, maximum: 10080 }, enabled: { type: "boolean" }, fingerprint: FINGERPRINT }, ["name", "baseUrl", "networkId"]),
+        async (i: { name: string; baseUrl: string; networkId: string; credentialEnv?: string; policy?: Record<string, unknown>; intervalMinutes?: number; enabled?: boolean; fingerprint?: string }) => {
+          const p = await fed.addPeer({ name: i.name, baseUrl: i.baseUrl, networkId: i.networkId, ...(i.credentialEnv ? { credentialEnv: i.credentialEnv } : {}), ...(i.policy ? { policy: i.policy as never } : {}), ...(i.intervalMinutes ? { intervalMinutes: i.intervalMinutes } : {}), ...(i.fingerprint ? { fingerprint: i.fingerprint } : {}) }, OPERATOR_ID);
           return { peer: i.enabled ? await fed.setEnabled(p.id, true, OPERATOR_ID) : p };
         },
       ),
@@ -727,6 +743,29 @@ export function createSearchApplication(deps: AppDeps) {
         async (i: { id?: string; status?: "applied" | "pending-review" | "ignored" | "rejected"; limit?: number }) => ({ imports: await fed.imports({ ...(i.id ? { peerId: i.id } : {}), ...(i.status ? { status: i.status } : {}), ...(i.limit ? { limit: i.limit } : {}) }) }),
       ),
       adminCap("search.admin.imports.review", "Operator: approve (record it) or reject a record held for review.", obj({ id: { type: "string", pattern: "^imp_[a-f0-9]{24}$" }, decision: { type: "string", enum: ["approve", "reject"] }, reason: { type: "string", maxLength: 300 } }, ["id", "decision"]), (i: { id: string; decision: "approve" | "reject"; reason?: string }) => fed.review(i.id, i.decision, OPERATOR_ID, i.reason)),
+      adminCap(
+        "search.admin.peers.trust",
+        "Operator: a trust decision about a peer's signing keys. approve (by the fingerprint confirmed with the peer's operator out of band) | reject | suspend | resume | revoke (hide everything its keys signed) | compromise (a key, from a time). A signature never decides trust by itself.",
+        obj({ id: PEER, action: { type: "string", enum: ["approve", "reject", "suspend", "resume", "revoke", "compromise"] }, fingerprint: FINGERPRINT, kid: KID, since: { type: "string", maxLength: 40 }, reason: { type: "string", maxLength: 300 } }, ["id", "action"]),
+        async (i: { id: string; action: string; fingerprint?: string; kid?: string; since?: string; reason?: string }) => {
+          switch (i.action) {
+            case "approve":
+              if (!i.fingerprint) throw new FederationError("INVALID_INPUT", "approve needs the fingerprint confirmed with the peer's operator");
+              return { peer: await fed.approveKey(i.id, i.fingerprint, OPERATOR_ID) };
+            case "reject":
+              return { peer: await fed.rejectKey(i.id, OPERATOR_ID, i.reason) };
+            case "suspend":
+              return { peer: await fed.suspendTrust(i.id, OPERATOR_ID, i.reason) };
+            case "resume":
+              return { peer: await fed.resumeTrust(i.id, OPERATOR_ID) };
+            case "revoke":
+              return { peer: await fed.revokeTrust(i.id, OPERATOR_ID, i.reason) };
+            default:
+              if (!i.kid) throw new FederationError("INVALID_INPUT", "compromise needs the key id");
+              return { peer: await fed.declarePeerKeyCompromised(i.id, i.kid, OPERATOR_ID, i.since) };
+          }
+        },
+      ),
       adminCap("search.admin.peers.remove", "Operator: stop federating with a peer. Its configuration, history and the provenance of everything it introduced are kept; its imports are withheld from search.", obj({ id: PEER, reason: { type: "string", maxLength: 300 } }, ["id"]), (i: { id: string; reason?: string }) => fed.removePeer(i.id, OPERATOR_ID, i.reason)),
     );
   }

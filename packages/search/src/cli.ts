@@ -51,6 +51,14 @@ Publish (as a publisher, against a running service: ${ENV.apiKey} = a publisher 
 
 Federation (operator; exchanges discovery with explicitly registered peers, never authority)
   federation info [--json]  This installation's network id and name: give the id to a peer's operator
+  federation identity [--json]   signing identity: keys, status, custody, key history (never private keys)
+  federation key rotate     planned rotation: new key linked from the current one; the old key is retired
+  federation key retire --kid <kid>
+  federation key compromise --kid <kid> --confirm [--reason <text>]
+                            emergency: a compromised current key is replaced by an UNLINKED key;
+                            every peer must approve the new fingerprint out of band
+  federation key recover --confirm [--reason <text>]
+                            the current private key is lost: unlinked replacement, peers re-approve
   federation key create --name <peer> [--json]
                             A key for a peer installation: search.federate only, public scope. Shown once.
   federation reset-feed     Start a new feed epoch (after a restore): peers' cursors expire and they re-read
@@ -59,6 +67,13 @@ Federation (operator; exchanges discovery with explicitly registered peers, neve
            [--require-verification true|false] [--interval <minutes>] [--enable] [--json]
                             Added disabled and least permissive unless told otherwise. The key for the
                             peer is read from the environment variable named by --credential-env.
+  peer add ... --fingerprint sha256:<hex>   pin the peer's signing key fingerprint, obtained out of band
+                            (without it the peer stays trust-pending until approved)
+  peer trust <peer-id> approve --fingerprint <fp> | reject | suspend | resume | revoke
+                            | compromise --kid <kid> [--since <time>]
+                            a signature proves which network signed, never that a record is true or safe
+  peer policy <peer-id> --legacy refuse|quarantine|permit   unsigned (protocol v1) records; default refuse
+  peer policy <peer-id> --linked-rotations true|false       accept key rotations linked by a trusted key
   peer list [--json] | peer show <peer-id> [--json]
   peer enable|disable <peer-id>
   peer policy <peer-id> [--new ...] [--updates ...] [--visible ...] [--require-verification ...]
@@ -130,6 +145,12 @@ function parse(argv: string[]) {
       url: { type: "string" },
       "network-id": { type: "string" },
       "credential-env": { type: "string" },
+      fingerprint: { type: "string" },
+      kid: { type: "string" },
+      since: { type: "string" },
+      confirm: { type: "boolean" },
+      legacy: { type: "string" },
+      "linked-rotations": { type: "string" },
       new: { type: "string" },
       updates: { type: "string" },
       visible: { type: "string" },
@@ -506,7 +527,10 @@ function policyOf(values: Values): Record<string, unknown> {
   };
   const visible = bool(values.visible, "visible");
   const req = bool(values["require-verification"], "require-verification");
+  const linked = bool(values["linked-rotations"], "linked-rotations");
   return {
+    ...(values.legacy ? { legacyUnsigned: values.legacy } : {}),
+    ...(linked !== undefined ? { acceptLinkedRotations: linked } : {}),
     ...(values.new ? { newPublications: values.new } : {}),
     ...(values.updates ? { updates: values.updates } : {}),
     ...(visible !== undefined ? { visible } : {}),
@@ -514,11 +538,20 @@ function policyOf(values: Values): Record<string, unknown> {
   };
 }
 
-function printPeer(p: { id: string; name: string; networkId: string; networkName?: string; baseUrl: string; enabled: boolean; removedAt?: string; credentialEnv?: string; policy: object; status: { state: string; detail?: string; lastSuccessAt?: string; lastAttemptAt?: string; consecutiveFailures: number }; dueAt?: string }): void {
+type TrustView = { state: string; pinnedFingerprint?: string; keys: { kid: string; fingerprint: string; status: string; source: string }[]; candidate?: { kid: string; fingerprint: string; reason: string; linked?: boolean }; signedSince?: string };
+
+function printPeer(p: { id: string; name: string; networkId: string; networkName?: string; baseUrl: string; enabled: boolean; removedAt?: string; credentialEnv?: string; policy: object; status: { state: string; detail?: string; lastSuccessAt?: string; lastAttemptAt?: string; consecutiveFailures: number; protocolVersion?: number }; dueAt?: string; trust?: TrustView }): void {
   const pol = p.policy as Record<string, unknown>;
   out(`${p.id}  ${p.name}  ${p.removedAt ? "removed" : p.enabled ? "enabled" : "disabled"}  ${p.status.state}${p.status.detail ? ` (${p.status.detail})` : ""}`);
   out(`  network ${p.networkId}${p.networkName ? ` "${p.networkName}"` : ""}  ${p.baseUrl}${p.credentialEnv ? `  key from environment variable ${p.credentialEnv}` : "  no key"}`);
   out(`  policy  new=${pol["newPublications"]} updates=${pol["updates"]} visible=${pol["visible"]} requireLocalVerification=${pol["requireLocalVerification"]}`);
+  out(`  legacy  unsigned=${pol["legacyUnsigned"]} acceptLinkedRotations=${pol["acceptLinkedRotations"]}${p.status.protocolVersion ? `  protocol v${p.status.protocolVersion}` : ""}`);
+  if (p.trust) {
+    const t = p.trust;
+    out(`  trust   ${t.state}${t.pinnedFingerprint ? `  pinned ${t.pinnedFingerprint}` : "  no fingerprint pinned"}${t.signedSince ? `  signed since ${t.signedSince}` : ""}`);
+    for (const k of t.keys) out(`    key ${k.kid}  ${k.status}  ${k.fingerprint}  (${k.source})`);
+    if (t.candidate) out(`    CANDIDATE ${t.candidate.kid}  ${t.candidate.fingerprint}  ${t.candidate.linked ? "linked from a trusted key" : "NOT linked"}: ${t.candidate.reason}\n    Confirm this fingerprint with the peer's operator out of band, then: peer trust ${p.id} approve --fingerprint ${t.candidate.fingerprint}`);
+  }
   out(`  sync    last ok ${p.status.lastSuccessAt ?? "never"}, last attempt ${p.status.lastAttemptAt ?? "never"}, failures ${p.status.consecutiveFailures}${p.dueAt ? `, next ${p.dueAt}` : ""}`);
 }
 
@@ -534,7 +567,10 @@ async function federationCommand(command: "federation" | "peer", args: string[],
           if (values.json) json(i);
           else {
             out(`network ${i.network.id}  "${i.network.name}"  (created ${i.network.createdAt})`);
-            out(`protocol ${i.protocol} version ${i.version}; ${i.publications} public publication(s) exported; feed epoch ${i.epoch}`);
+            out(`protocol ${i.protocol} version ${i.version} (offers ${(i.versions ?? [i.version]).join(", ")}); ${i.publications} public publication(s) exported; feed epoch ${i.epoch}`);
+            const cur = i.identity?.keys.find((k) => k.kid === i.identity!.currentKid);
+            if (cur) out(`signing key ${cur.kid}  fingerprint ${cur.fingerprint}  (give the fingerprint to peers' operators over a channel you trust)`);
+            if (i.signing?.state === "unavailable") out(`SIGNING UNAVAILABLE: ${i.signing.detail ?? ""}`);
             out(`A peer registers this installation with: peer add --network-id ${i.network.id} --url ${baseUrl(config)} ...`);
           }
           return 0;
@@ -550,18 +586,48 @@ async function federationCommand(command: "federation" | "peer", args: string[],
           }
           return 0;
         }
+        if (sub === "identity") {
+          const st = await rt.feed.keyStatus();
+          if (values.json) json(st);
+          else {
+            out(`network ${st.identity.networkId}  identity document seq ${st.identity.seq}, issued ${st.identity.issuedAt}`);
+            out(`current key ${st.identity.currentKid}; custody ${st.custody.kind} ${st.custody.holdsCurrent ? "holds it" : "DOES NOT hold it: signing is unavailable"}`);
+            for (const k of st.identity.keys) out(`  ${k.kid}  ${k.status}  ${k.fingerprint}  active ${k.activatedAt}${k.retiredAt ? `  retired ${k.retiredAt}` : ""}${k.lostAt ? `  lost ${k.lostAt}` : ""}${k.compromisedAt ? `  compromised ${k.compromisedAt}` : ""}${k.link ? `  linked from ${k.link.from}` : ""}`);
+            for (const e of st.events.slice(-10)) out(`  ${e.at}  ${e.action}${e.kid ? ` ${e.kid}` : ""} by ${e.by}${e.detail ? `: ${e.detail}` : ""}`);
+            out("Private keys are never shown.");
+          }
+          return 0;
+        }
+        if (sub === "key" && id && ["rotate", "retire", "compromise", "recover"].includes(id)) {
+          let doc;
+          if (id === "rotate") doc = await rt.feed.rotateKey(OPERATOR_ID);
+          else if (id === "retire") {
+            if (!values.kid) throw new ConfigError("federation key retire --kid <kid>");
+            doc = await rt.feed.retireKey(values.kid, OPERATOR_ID);
+          } else if (id === "compromise") {
+            if (!values.kid || !values.confirm) throw new ConfigError("federation key compromise --kid <kid> --confirm [--reason <text>]: every peer must then approve the new key out of band");
+            doc = await rt.feed.declareCompromise(values.kid, OPERATOR_ID, values.reason);
+          } else {
+            if (!values.confirm) throw new ConfigError("federation key recover --confirm [--reason <text>]: replaces a lost current key; every peer must approve the new key out of band");
+            doc = await rt.feed.recoverLostKey(OPERATOR_ID, values.reason);
+          }
+          const cur = doc.keys.find((k) => k.kid === doc.currentKid)!;
+          if (values.json) json(doc);
+          else out(`identity seq ${doc.seq}: current key ${cur.kid}  fingerprint ${cur.fingerprint}${cur.link ? "  (linked from the previous key)" : "  (NOT linked: peers must approve it out of band)"}`);
+          return 0;
+        }
         if (sub === "reset-feed") {
           const epoch = await rt.feed.resetEpoch();
           out(`New feed epoch ${epoch}: every peer's cursor is now expired; peers re-read this installation's feed from the start (records are matched by revision, so nothing is duplicated).`);
           return 0;
         }
-        err("usage: federation info | federation key create --name <peer> | federation reset-feed");
+        err("usage: federation info | federation identity | federation key create --name <peer> | federation key rotate | federation key retire --kid <kid> | federation key compromise --kid <kid> --confirm | federation key recover --confirm | federation reset-feed");
         return 2;
       }
       switch (sub) {
         case "add": {
           if (!values.name || !values.url || !values["network-id"]) throw new ConfigError("peer add needs --name, --url and --network-id");
-          let p = await fed.addPeer({ name: values.name, baseUrl: values.url, networkId: values["network-id"], ...(values["credential-env"] ? { credentialEnv: values["credential-env"] } : {}), policy: policyOf(values) as never, ...(values.interval ? { intervalMinutes: Number(values.interval) } : {}) }, OPERATOR_ID);
+          let p = await fed.addPeer({ name: values.name, baseUrl: values.url, networkId: values["network-id"], ...(values["credential-env"] ? { credentialEnv: values["credential-env"] } : {}), policy: policyOf(values) as never, ...(values.interval ? { intervalMinutes: Number(values.interval) } : {}), ...(values.fingerprint ? { fingerprint: values.fingerprint } : {}) }, OPERATOR_ID);
           if (values.enable) p = await fed.setEnabled(p.id, true, OPERATOR_ID);
           if (values.json) json(p);
           else printPeer(p);
@@ -608,7 +674,7 @@ async function federationCommand(command: "federation" | "peer", args: string[],
         case "imports": {
           const list = await fed.imports({ ...(id ? { peerId: id } : {}), ...(values.status ? { status: values.status as never } : {}) });
           if (values.json) json(list);
-          else for (const i of list) out(`${i.id}  ${i.status}  ${i.remotePublicationId}  ${i.lifecycle ?? ""}${i.resourceId ? `  -> ${i.resourceId}` : ""}${i.pending ? "  (waiting for review)" : ""}${i.rejection ? `  rejected: ${i.rejection.reason}` : ""}`);
+          else for (const i of list) out(`${i.id}  ${i.status}  ${i.remotePublicationId}  ${i.lifecycle ?? ""}${i.resourceId ? `  -> ${i.resourceId}` : ""}${i.pending ? "  (waiting for review)" : ""}${i.rejection ? `  rejected [${i.rejection.code ?? "?"}]: ${i.rejection.reason}` : ""}${i.signature ? `  signed ${i.signature.kid}` : i.legacy ? `  UNSIGNED (legacy ${i.legacy.policy})` : ""}`);
           return 0;
         }
         case "review": {
@@ -617,13 +683,43 @@ async function federationCommand(command: "federation" | "peer", args: string[],
           out(`${r.id}: ${r.status}${r.resourceId ? ` -> ${r.resourceId}` : ""}`);
           return 0;
         }
+        case "trust": {
+          let p;
+          switch (extra) {
+            case "approve":
+              if (!values.fingerprint) throw new ConfigError("peer trust <peer-id> approve --fingerprint sha256:... (confirmed with the peer's operator out of band)");
+              p = await fed.approveKey(id ?? "", values.fingerprint, OPERATOR_ID);
+              break;
+            case "reject":
+              p = await fed.rejectKey(id ?? "", OPERATOR_ID, values.reason);
+              break;
+            case "suspend":
+              p = await fed.suspendTrust(id ?? "", OPERATOR_ID, values.reason);
+              break;
+            case "resume":
+              p = await fed.resumeTrust(id ?? "", OPERATOR_ID);
+              break;
+            case "revoke":
+              p = await fed.revokeTrust(id ?? "", OPERATOR_ID, values.reason);
+              break;
+            case "compromise":
+              if (!values.kid) throw new ConfigError("peer trust <peer-id> compromise --kid <kid> [--since <iso time>]");
+              p = await fed.declarePeerKeyCompromised(id ?? "", values.kid, OPERATOR_ID, values.since);
+              break;
+            default:
+              throw new ConfigError("peer trust <peer-id> approve --fingerprint <fp> | reject | suspend | resume | revoke | compromise --kid <kid> [--since <time>]");
+          }
+          if (values.json) json(p);
+          else printPeer(p);
+          return 0;
+        }
         case "remove": {
           const r = await fed.removePeer(id ?? "", OPERATOR_ID, values.reason);
           out(`${r.peer.id} removed; ${r.withheld} imported resource(s) withheld. Its history and provenance are kept.`);
           return 0;
         }
       }
-      err("usage: peer add|list|show|enable|disable|policy|sync|syncs|imports|review|remove (see --help)");
+      err("usage: peer add|list|show|enable|disable|policy|trust|sync|syncs|imports|review|remove (see --help)");
       return 2;
     } catch (e) {
       if ((e as { name?: string }).name === "FederationError" || e instanceof ConfigError) {

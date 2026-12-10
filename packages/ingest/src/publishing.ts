@@ -369,6 +369,30 @@ export class PublishingService {
   }
 
   /**
+   * Start an ownership challenge for an origin, before anything is registered there. Registering
+   * a resource at an origin needs a current proof (the ledger's identity boundary), so this is
+   * the first step for a library publisher; `requestOwnershipChallenge` remains for resources
+   * already registered.
+   */
+  async requestOriginChallenge(session: PublisherSession, origin: string): Promise<{ challengeId: string; url: string; token: string; expiresAt: string }> {
+    this.#require(session);
+    let wanted: string;
+    try {
+      const u = new URL(origin);
+      if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("scheme");
+      wanted = u.origin;
+    } catch {
+      throw new PublishingError("INVALID_INPUT", "origin must be an http(s) URL");
+    }
+    const token = randomBytes(24).toString("base64url");
+    const now = this.#now();
+    const challengeId = `chl_${digest(session.publisher.id, wanted, token)}`;
+    const expiresAt = new Date(now.getTime() + CHALLENGE_TTL_MS).toISOString();
+    await this.#ledger.db.collection(CHALLENGES).insert({ id: challengeId, publisherId: session.publisher.id, origin: wanted, tokenDigest: digest(token), createdAt: now.toISOString(), expiresAt, status: "pending" }, challengeId, { requireAbsent: true });
+    return { challengeId, url: `${wanted}${CHALLENGE_PATH}`, token, expiresAt };
+  }
+
+  /**
    * Check a challenge. The well-known file is retrieved through the Retriever (destination
    * policy, no redirects off-origin, size limits). Success records an ownership verification
    * whose target is the publisher; failure records a failed verification. Either way it is
@@ -377,7 +401,7 @@ export class PublishingService {
   async verifyOwnership(session: PublisherSession, challengeId: string, token: string): Promise<{ outcome: "verified" | "failed"; reason?: string }> {
     this.#require(session);
     const challenge = (await this.#ledger.db.collection(CHALLENGES).get(challengeId)) as {
-      resourceId: string;
+      resourceId?: string;
       publisherId: string;
       origin: string;
       tokenDigest: string;
@@ -396,7 +420,19 @@ export class PublishingService {
     const lines = r.ok ? Buffer.from(r.body).toString("utf8").split(/\r?\n/).map((l) => l.trim()) : [];
     const verified = r.ok && lines.includes(expected);
     const reason = verified ? undefined : r.ok ? "token not found in the file" : `${r.category}: ${r.message}`;
-    await this.#ledger.recordVerification(
+    const checkedAt = now.toISOString();
+    await this.#ledger.recordOriginProof({
+      publisherId: session.publisher.id,
+      origin: challenge.origin,
+      status: verified ? "verified" : "failed",
+      method: "http-well-known-token",
+      checkedAt,
+      ...(verified ? { expiresAt: new Date(now.getTime() + OWNERSHIP_TTL_MS).toISOString() } : {}),
+      recordedBy: "ownership-challenge",
+      evidence: { url, challengeId, ok: r.ok },
+      ...(reason ? { reason } : {}),
+    });
+    if (challenge.resourceId) await this.#ledger.recordVerification(
       {
         resourceId: challenge.resourceId,
         dimension: "ownership",

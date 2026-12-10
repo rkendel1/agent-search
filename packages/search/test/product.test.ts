@@ -271,8 +271,10 @@ test("12: AppPort discovery describes exactly the capabilities this instance ser
   const admin = ["search.admin.publication", "search.admin.publishers.create", "search.admin.publishers.list", "search.admin.verification.request"];
   const verification = ["availability", "changes", "get", "history", "ranking", "relationships", "request"].map((a) => `search.verification.${a}`);
   // Slice 9: the read-only federation feed (federation keys) and the operator's peer management.
-  const federation = ["info", "changes", "publication"].map((a) => `search.federation.${a}`);
-  const peers = ["search.admin.federation.network", "search.admin.federation.keys.create", "search.admin.imports.review", ...["add", "get", "imports", "list", "remove", "sync", "syncs", "update"].map((a) => `search.admin.peers.${a}`)];
+  // Slice 10: the signed identity, signing-key operations and peer trust decisions.
+  const federation = ["info", "changes", "publication", "identity"].map((a) => `search.federation.${a}`);
+  const signing = ["status", "rotate", "retire", "compromise", "recover"].map((a) => `search.admin.federation.signing.${a}`);
+  const peers = ["search.admin.federation.network", "search.admin.federation.keys.create", "search.admin.imports.review", ...signing, ...["add", "get", "imports", "list", "remove", "sync", "syncs", "trust", "update"].map((a) => `search.admin.peers.${a}`)];
   assert.deepEqual(names, [...admin, ...federation, ...peers, "search.browse", "search.capability", "search.discover", "search.get", "search.ingest", "search.ingestion.status", ...publishing, ...publisher, "search.query", "search.rebuild", "search.related", "search.retrieve", "search.status", ...verification].sort());
   const manifest = await call("GET", "/appport/manifest", keys.reader!.secret);
   const auth = Object.fromEntries(manifest.json.capabilities.filter((c: any) => c.name.startsWith("search.")).map((c: any) => [c.name, c.authorization]));
@@ -283,6 +285,8 @@ test("12: AppPort discovery describes exactly the capabilities this instance ser
   assert.deepEqual(auth["search.capability"], ["search.read"]);
   assert.deepEqual(auth["search.publication.publish"], ["search.publish"]);
   assert.deepEqual(auth["search.admin.publishers.create"], ["search.admin"]);
+  for (const name of [...signing, "search.admin.peers.trust"]) assert.deepEqual(auth[name], ["search.admin"], `${name} uses the existing operator authority`);
+  assert.deepEqual(auth["search.federation.identity"], ["search.federate"]);
   assert.deepEqual(auth["search.verification.get"], ["search.read"]);
   assert.deepEqual(auth["search.verification.request"], ["search.publish"]);
   assert.deepEqual(auth["search.admin.verification.request"], ["search.admin"]);

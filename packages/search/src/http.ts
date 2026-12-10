@@ -104,10 +104,17 @@ export const ROUTES: Route[] = [
   // Federation export (a peer's federation key).
   { method: "GET", pattern: /^\/v1\/federation$/, capability: "search.federation.info", input: () => ({}) },
   { method: "GET", pattern: /^\/v1\/federation\/changes$/, capability: "search.federation.changes", input: (_m, u) => ({ ...(qp(u, "cursor") ? { cursor: qp(u, "cursor") } : {}), ...(qint(u, "limit") !== undefined ? { limit: qint(u, "limit") } : {}) }) },
+  { method: "GET", pattern: /^\/v1\/federation\/identity$/, capability: "search.federation.identity", input: () => ({}) },
   { method: "GET", pattern: /^\/v1\/federation\/publications\/([^/]+)$/, capability: "search.federation.publication", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
   // Federation operator.
   { method: "GET", pattern: /^\/v1\/admin\/federation$/, capability: "search.admin.federation.network", input: () => ({}), operatorPage: true },
   { method: "POST", pattern: /^\/v1\/admin\/federation\/keys$/, capability: "search.admin.federation.keys.create", input: (_m, _u, b) => b ?? {} },
+  { method: "GET", pattern: /^\/v1\/admin\/federation\/signing$/, capability: "search.admin.federation.signing.status", input: () => ({}), operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/federation\/signing\/rotate$/, capability: "search.admin.federation.signing.rotate", input: (_m, _u, b) => b ?? {}, operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/federation\/signing\/retire$/, capability: "search.admin.federation.signing.retire", input: (_m, _u, b) => b ?? {}, operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/federation\/signing\/compromise$/, capability: "search.admin.federation.signing.compromise", input: (_m, _u, b) => b ?? {}, operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/federation\/signing\/recover$/, capability: "search.admin.federation.signing.recover", input: (_m, _u, b) => b ?? {}, operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)\/trust$/, capability: "search.admin.peers.trust", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }), operatorPage: true },
   { method: "GET", pattern: /^\/v1\/admin\/peers$/, capability: "search.admin.peers.list", input: () => ({}), operatorPage: true },
   { method: "POST", pattern: /^\/v1\/admin\/peers$/, capability: "search.admin.peers.add", input: (_m, _u, b) => b ?? {}, operatorPage: true },
   { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)$/, capability: "search.admin.peers.get", input: (m) => ({ id: decodeURIComponent(m[1]!) }), operatorPage: true },

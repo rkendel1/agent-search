@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ResourceLedger, type Viewer } from "@appport/search-core";
 import { DestinationPolicy, Retriever, WebNetworkAdapter, type ResolvedAddress } from "@appport/search-retrieval";
-import { DiscoveryService, DiscoveryWorker, FederationFeed, FederationService, VerificationService, checkRecord, type FederationRecord } from "../src/index.js";
+import { DiscoveryService, DiscoveryWorker, FederationFeed, FederationService, VerificationService, checkRecord, generateSigningKey, signIdentity, signRecord, type FederationRecord, type IdentityDocument } from "../src/index.js";
 import { A2A_1_CARD } from "./fixtures.js";
 
 /**
@@ -44,6 +44,15 @@ const NET = "net_peerA";
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const ns = () => `f${Math.random().toString(36).slice(2)}`;
 
+/** The test peer's real signing key and signed identity document (Slice 10). */
+const KEY = generateSigningKey();
+const IDENTITY: IdentityDocument = signIdentity(
+  { type: "appport-search-network-identity", v: 1, networkId: NET, name: "Peer A", seq: 1, issuedAt: "2026-01-01T00:00:00.000Z", algorithms: ["Ed25519"], currentKid: KEY.kid, keys: [{ kid: KEY.kid, alg: "Ed25519", publicKey: KEY.publicKey, fingerprint: KEY.fingerprint, status: "active", activatedAt: "2026-01-01T00:00:00.000Z" }] },
+  KEY,
+);
+/** Sign what the peer serves, as a version 2 peer does (objects only; hostile non-objects pass as they are). */
+const signed = (r: unknown) => (r && typeof r === "object" && !Array.isArray(r) ? signRecord(r as Record<string, unknown>, KEY.kid, KEY.privateKey) : r);
+
 function setup(env: Record<string, string> = { PEER_KEY: "good-key" }) {
   const ledger = new ResourceLedger({ path: "memory", namespace: ns() });
   const resolver = async (host: string): Promise<ResolvedAddress[]> => {
@@ -56,7 +65,7 @@ function setup(env: Record<string, string> = { PEER_KEY: "good-key" }) {
 }
 
 async function peer(t: ReturnType<typeof setup>, overrides: Record<string, unknown> = {}) {
-  const p = await t.fed.addPeer({ name: "A", baseUrl: base("peer.test"), networkId: NET, credentialEnv: "PEER_KEY", policy: { newPublications: "automatic", updates: "automatic", visible: true }, ...overrides }, "operator:test");
+  const p = await t.fed.addPeer({ name: "A", baseUrl: base("peer.test"), networkId: NET, credentialEnv: "PEER_KEY", policy: { newPublications: "automatic", updates: "automatic", visible: true }, fingerprint: KEY.fingerprint, ...overrides }, "operator:test");
   return t.fed.setEnabled(p.id, true, "operator:test");
 }
 
@@ -74,20 +83,20 @@ function rec(id: string, over: Partial<FederationRecord> = {}, claims: Record<st
     updatedAt: "2026-01-01T00:00:00.000Z",
     ...over,
   };
-  return { ...body, sequence: `2026-01-01T00:00:00.000Z~${id}`, revision: `sha256:${sha(JSON.stringify(body))}` } as FederationRecord;
+  return { ...body, sequence: `2026-01-01T00:00:00.000Z~${id}`, revision: `sha256:${sha(JSON.stringify({ ...body, updatedAt: undefined }))}` } as FederationRecord;
 }
 
 /** Serve `pages` as the peer's feed (cursor "p<n>"). */
 function serve(pages: FederationRecord[][], info: Record<string, unknown> = {}, network = NET) {
   handler = (host, path, q) => {
     if (host !== "peer.test") return { status: 404 };
-    if (path === "/v1/federation") return { body: { protocol: "appport-search-federation", version: 1, versions: [1], network: { id: network, name: "Peer A" }, epoch: "ep_1", ...info } };
+    if (path === "/v1/federation") return { body: { protocol: "appport-search-federation", version: 2, versions: [2, 1], network: { id: network, name: "Peer A" }, epoch: "ep_1", identity: IDENTITY, signing: { algorithms: ["Ed25519"], state: "available" }, ...info } };
     if (path === "/v1/federation/changes") {
       const c = q.get("cursor");
       const i = c ? Number(c.slice(1)) : 0;
       if (c && !/^p\d+$/.test(c)) return { status: 400, body: { error: "bad cursor" } };
       const page = pages[i] ?? [];
-      return { body: { protocol: "appport-search-federation", version: 1, network: { id: network, name: "Peer A" }, epoch: "ep_1", records: page, cursor: `p${Math.min(i + 1, pages.length)}`, hasMore: i + 1 < pages.length, servedAt: new Date().toISOString() } };
+      return { body: { protocol: "appport-search-federation", version: 2, network: { id: network, name: "Peer A" }, epoch: "ep_1", records: page.map(signed), cursor: `p${Math.min(i + 1, pages.length)}`, hasMore: i + 1 < pages.length, servedAt: new Date().toISOString() } };
     }
     return { status: 404 };
   };
@@ -123,7 +132,7 @@ test("identity: a peer answering as another network, or with another protocol ve
   const s = await t.fed.sync(p.id);
   assert.equal(s.error!.state, "identity-mismatch");
   assert.equal(s.counts.received, 0);
-  serve([[rec("one")]], { versions: [2], version: 2 });
+  serve([[rec("one")]], { versions: [3], version: 3 });
   assert.equal((await t.fed.sync(p.id)).error!.state, "incompatible");
   assert.equal((await t.fed.imports()).length, 0);
   // Its own network id is refused as a peer.
@@ -135,6 +144,7 @@ test("collisions: a record naming a local resource's identifiers or a local publ
   const t = setup();
   // A local agent at bank.example with its own publisher registration.
   const pub = await t.ledger.createPublisher({ name: "Bank", visibility: { scope: "public" } });
+  await t.ledger.recordOriginProof({ publisherId: pub.id, origin: "https://bank.example", status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
   const local = await t.ledger.observe(
     { source: { kind: "publisher", id: pub.id, adapter: "a2a-agent-card", adapterVersion: "1" }, network: "web", visibility: { scope: "public" }, resourceType: "agent", identifiers: [{ scheme: "a2a-agent-card", value: "https://bank.example/.well-known/agent-card.json" }], basis: "declared", observedAt: new Date().toISOString(), statements: [{ predicate: "name", value: "Bank agent" }] },
     { registrant: pub.id, authority: { origins: ["https://bank.example"], publisherId: pub.id } },
@@ -162,7 +172,10 @@ test("collisions: a record naming a local resource's identifiers or a local publ
   assert.deepEqual(view.evidence.declaredBy.filter((k) => k.startsWith("publisher:")), []);
 
   // Evidence: the remote "verified" never becomes a verification record or a label here.
-  assert.deepEqual(await t.ledger.verifications(imp.resourceId!, PUBLIC), []);
+  // The peer's verification is never recorded as this installation's; the only record is this
+  // installation's own check of the peer's signature (provenance, not a verification of the resource).
+  const recorded = await t.ledger.verifications(imp.resourceId!, PUBLIC);
+  assert.deepEqual(recorded.map((v) => `${v.dimension}:${v.target}`), ["provenance:federation:signature"]);
   assert.ok(!view.evidence.labels.includes("protocol-verified"));
   // A faked retrieval claim (to look available) is not accepted from a peer.
   const fakeRec = rec("fake", {}, { retrieval: { ok: true, status: 200 } });
@@ -279,7 +292,7 @@ test("credentials never follow a redirect off the peer's origin", async () => {
   assert.ok(!seen.some((r) => r.host === "evil.test"), "the redirect was not followed");
   assert.ok(seen.every((r) => r.host === "peer.test"));
   // Same-origin redirects are fine, and carry the key to the same origin only.
-  handler = (_host, path) => (path === "/v1/federation" ? { status: 302, headers: { location: `${base("peer.test")}/v1/federation/` } } : path === "/v1/federation/" ? { body: { protocol: "appport-search-federation", versions: [1], network: { id: NET }, epoch: "e" } } : { body: { network: { id: NET }, records: [], cursor: "p0", hasMore: false } });
+  handler = (_host, path) => (path === "/v1/federation" ? { status: 302, headers: { location: `${base("peer.test")}/v1/federation/` } } : path === "/v1/federation/" ? { body: { protocol: "appport-search-federation", versions: [2, 1], network: { id: NET }, epoch: "e", identity: IDENTITY } } : { body: { network: { id: NET }, records: [], cursor: "p0", hasMore: false } });
   const ok = await t.fed.sync(p.id);
   assert.equal(ok.outcome, "ok", JSON.stringify(ok));
 });
@@ -337,7 +350,7 @@ test("conflicting local and remote verification: the local check decides; the mi
   const worker = new DiscoveryWorker(discovery, { concurrency: 2 });
   const verifier = new VerificationService({ ledger, discovery });
   const fed = new FederationService({ ledger, retriever, verifier, env: () => "good-key" });
-  const p = await fed.setEnabled((await fed.addPeer({ name: "A", baseUrl: base("peer.test"), networkId: NET, credentialEnv: "K", policy: { newPublications: "automatic" } }, "op")).id, true, "op");
+  const p = await fed.setEnabled((await fed.addPeer({ name: "A", baseUrl: base("peer.test"), networkId: NET, credentialEnv: "K", policy: { newPublications: "automatic" }, fingerprint: KEY.fingerprint }, "op")).id, true, "op");
   const cardUrl = `${base("agent.test")}/.well-known/agent-card.json`;
   const r = rec("agent", { resource: { id: "res_agent", type: "agent", protocol: "a2a", canonicalUrl: cardUrl, origin: base("agent.test"), status: "active", claims: { name: "Agent" } } });
   const card = { ...A2A_1_CARD, supportedInterfaces: [{ url: `${base("agent.test")}/a2a/v1`, protocolBinding: "JSONRPC", protocolVersion: "1.0" }], provider: { organization: "Agent Inc", url: base("agent.test") } };
@@ -408,7 +421,7 @@ test("export: drafts, organization publications and never-public ids do not leak
 test("backlog: a sync bounded by its page limit leaves the peer due at once; worker passes drain it, then the interval applies", async () => {
   const t = setup();
   const fed = new FederationService({ ledger: t.ledger, retriever: t.retriever, env: () => "good-key", limits: { maxPagesPerSync: 2 } });
-  const p0 = await fed.addPeer({ name: "A", baseUrl: base("peer.test"), networkId: NET, credentialEnv: "PEER_KEY", policy: { newPublications: "automatic", updates: "automatic", visible: true } }, "op");
+  const p0 = await fed.addPeer({ name: "A", baseUrl: base("peer.test"), networkId: NET, credentialEnv: "PEER_KEY", policy: { newPublications: "automatic", updates: "automatic", visible: true }, fingerprint: KEY.fingerprint }, "op");
   await fed.setEnabled(p0.id, true, "op");
   serve(Array.from({ length: 5 }, (_, i) => [rec(`bk${i}a`), rec(`bk${i}b`)]));
   const first = await fed.sync(p0.id);

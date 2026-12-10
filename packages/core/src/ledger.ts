@@ -40,6 +40,7 @@ import {
   type ChangeRecord,
 } from "./model.js";
 import { summarizeEvidence, type EvidenceSummary } from "./evidence.js";
+import { normalizeOrigin } from "./identifiers.js";
 
 type FeltDB = ReturnType<typeof createFeltDB>;
 type Tx = AtomicTransactionScope;
@@ -73,7 +74,37 @@ const C = {
   registrations: "registrations",
   registrationEvents: "registration_events",
   associations: "associations",
+  originProofs: "origin_proofs",
 } as const;
+
+/** Schemes whose authority is an origin (see identifierAuthority). */
+function originOf(id: IdentifierInput): string | null {
+  if (id.scheme === "publisher-ref" || id.scheme === "federation-ref" || id.scheme === "mcp-registry-name" || !isStrong(id.scheme)) return null;
+  try {
+    return new URL(id.value).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Proof, recorded by an ownership checker, that a publisher controlled an origin. One current
+ * record per (publisher, origin); each change is kept in its bounded history. The registration
+ * boundary reads it; nothing else grants it.
+ */
+export interface OriginProofRecord {
+  id: string;
+  publisherId: string;
+  origin: string;
+  status: "verified" | "failed" | "revoked";
+  method: string;
+  checkedAt: string;
+  expiresAt?: string;
+  /** Who recorded it: the checker (e.g. "publication-ownership"), never the publisher's claim. */
+  recordedBy: string;
+  evidence?: Record<string, unknown>;
+  history: { status: string; method: string; checkedAt: string; expiresAt?: string; recordedBy: string; reason?: string }[];
+}
 
 /** Hard cap on records read for one resource view. Exceeding it is an error, never a silent truncation. */
 const MAX_READ = 10_000;
@@ -370,6 +401,9 @@ export class ResourceLedger {
       throw new LedgerError("INVALID_INPUT", "an observation needs at least one strong identifier");
     }
     let declared: IdentifierInput[] = [];
+    // The registration identity boundary: one rule for every caller (REST, AppPort, CLI and
+    // the library). A registrant speaks only for its own namespace and its proven origins.
+    if (options.registrant) options = { ...options, authority: await this.#registrationAuthority(input, identifiers, options) };
     if (options.authority) {
       const keys = authorityKeys(options.authority);
       declared = identifiers.filter((i) => isStrong(i.scheme) && !withinAuthority(i, keys));
@@ -1129,6 +1163,133 @@ export class ResourceLedger {
     };
   }
 
+  // ---------------------------------------------------------------- registration identity boundary
+
+  /**
+   * Record the outcome of an ownership check of `origin` for a publisher. Called by the
+   * ownership checkers (publication http/dns challenges, revalidation, operator revocation).
+   */
+  async recordOriginProof(input: { publisherId: string; origin: string; status: OriginProofRecord["status"]; method: string; checkedAt: string; expiresAt?: string; recordedBy: string; evidence?: Record<string, unknown>; reason?: string }): Promise<OriginProofRecord> {
+    if (!input.publisherId || !input.recordedBy || !input.method) throw new LedgerError("INVALID_INPUT", "publisherId, method and recordedBy are required");
+    if (!["verified", "failed", "revoked"].includes(input.status)) throw new LedgerError("INVALID_INPUT", "unknown proof status");
+    let origin: string;
+    try {
+      origin = normalizeOrigin(input.origin);
+    } catch {
+      throw new LedgerError("INVALID_INPUT", "origin is not a URL origin");
+    }
+    if (input.status === "verified" && !input.expiresAt) throw new LedgerError("INVALID_INPUT", "a verified origin proof needs an expiry");
+    const id = `orp_${digest([input.publisherId, origin]).slice(0, 32)}`;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const prior = await this.#get<OriginProofRecord>(C.originProofs, id);
+      const entry = { status: input.status, method: input.method, checkedAt: input.checkedAt, ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}), recordedBy: input.recordedBy, ...(input.reason ? { reason: input.reason.slice(0, 300) } : {}) };
+      // A failed re-check does not erase a current proof; it is history. Revocation does.
+      const keepCurrent = input.status === "failed" && prior?.status === "verified";
+      const next: OriginProofRecord = {
+        ...(keepCurrent ? strip(prior)! : { id, publisherId: input.publisherId, origin, status: input.status, method: input.method, checkedAt: input.checkedAt, ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}), recordedBy: input.recordedBy, ...(input.evidence ? { evidence: input.evidence } : {}) }),
+        history: [...(prior?.history ?? []), entry].slice(-50),
+      };
+      try {
+        await this.db.transaction(async (tx) => {
+          tx.collection(C.originProofs).set(id, next, (prior ? { ifVersion: prior.__version } : { requireAbsent: true }) as never);
+        });
+        return next;
+      } catch (error) {
+        if (!isPrecondition(error)) throw error;
+      }
+    }
+    throw new LedgerError("CONFLICT", "could not record the origin proof");
+  }
+
+  /** The current proof record for (publisher, origin), if any (current or not). */
+  async originProof(publisherId: string, origin: string): Promise<OriginProofRecord | null> {
+    let o: string;
+    try {
+      o = normalizeOrigin(origin);
+    } catch {
+      return null;
+    }
+    return strip(await this.#get<OriginProofRecord>(C.originProofs, `orp_${digest([publisherId, o]).slice(0, 32)}`)) ?? null;
+  }
+
+  async #proven(publisherId: string, origin: string): Promise<boolean> {
+    const p = await this.originProof(publisherId, origin);
+    return !!p && p.status === "verified" && !!p.expiresAt && p.expiresAt > this.#now().toISOString();
+  }
+
+  /** Whether this identifier already resolves to a resource the publisher holds. */
+  async #held(publisherId: string, scopeKey: string, type: ResourceType, id: IdentifierInput): Promise<boolean> {
+    const rec = await this.#get<IdentifierRecord>(C.identifiers, identifierKey(scopeKey, type, id));
+    if (!rec) return false;
+    const reg = await this.#get<RegistrationRecord>(C.registrations, await this.#canonical(rec.resourceId));
+    return reg?.publisherId === publisherId;
+  }
+
+  /**
+   * The authority an observation carrying a registrant may speak with. Only a publisher source
+   * acting as itself may register; it speaks for its own publisher-ref namespace, for origins it
+   * has a current proof for, and for identifiers of resources it already holds (existing
+   * registrations stay compatible). Anything else is refused, never silently narrowed.
+   */
+  async #registrationAuthority(input: ObservationInput, identifiers: readonly IdentifierInput[], options: ObserveOptions): Promise<Authority> {
+    const registrant = options.registrant!;
+    if (input.source.kind !== "publisher" || input.source.id !== registrant) {
+      throw new LedgerError("FORBIDDEN", `identity.REGISTRANT_SOURCE: only the publisher itself can register (source ${input.source.kind}:${input.source.id} is not publisher ${registrant}); nothing was recorded`);
+    }
+    const asked = options.authority;
+    if (asked?.networkId) throw new LedgerError("FORBIDDEN", "identity.NETWORK_REGISTRANT: content under a federation network's authority can never be registered; nothing was recorded");
+    if (asked?.publisherId && asked.publisherId !== registrant) throw new LedgerError("FORBIDDEN", "identity.OTHER_PUBLISHER: a publisher cannot speak for another publisher's namespace; nothing was recorded");
+    const scopeKey = scopeKeyOf(input.visibility);
+    const allowed = new Set<string>();
+    const unproven = new Set<string>();
+    const consider = async (origin: string, ids: readonly IdentifierInput[]) => {
+      if (allowed.has(origin) || unproven.has(origin)) return;
+      if (await this.#proven(registrant, origin)) return void allowed.add(origin);
+      for (const id of ids) if (await this.#held(registrant, scopeKey, input.resourceType, id)) return void allowed.add(origin);
+      unproven.add(origin);
+    };
+    const byOrigin = new Map<string, IdentifierInput[]>();
+    for (const id of identifiers) {
+      const o = originOf(id);
+      if (o) byOrigin.set(o, [...(byOrigin.get(o) ?? []), id]);
+    }
+    if (asked) {
+      // An explicit authority (e.g. a submitted document's URL): every origin in it must be proven.
+      // Without origins it is the publisher's own namespace only.
+      for (const raw of asked.origins ?? []) {
+        let o: string;
+        try {
+          o = normalizeOrigin(raw);
+        } catch {
+          throw new LedgerError("INVALID_INPUT", "authority origin is not a URL origin");
+        }
+        await consider(o, byOrigin.get(o) ?? []);
+      }
+    } else {
+      // No explicit authority: the origins of the strong identifiers themselves.
+      for (const [o, ids] of byOrigin) await consider(o, ids);
+    }
+    if (unproven.size) {
+      throw new LedgerError("FORBIDDEN", `identity.ORIGIN_NOT_PROVEN: publisher ${registrant} has no current ownership proof for ${[...unproven].sort().join(", ")}; prove ownership of the origin before registering resources there. Nothing was recorded.`, { origins: [...unproven].sort() });
+    }
+    return { publisherId: registrant, ...(allowed.size ? { origins: [...allowed].sort() } : {}) };
+  }
+
+  /** register / transfer: the acquiring publisher must speak for one of the resource's identifiers. */
+  async #mayAcquire(resourceId: string, scopeKey: string, publisherId: string): Promise<void> {
+    const ids = await this.#queryAll<IdentifierRecord>(C.identifiers, [{ field: "resourceId", in: [resourceId] }, { field: "scopeKey", eq: scopeKey }]);
+    const origins = new Set<string>();
+    for (const r of ids) {
+      if (r.strength !== "strong") continue;
+      if (r.scheme === "publisher-ref" && r.value.split("/")[0] === publisherId) return;
+      const o = originOf({ scheme: r.scheme, value: r.value });
+      if (!o) continue;
+      if (await this.#proven(publisherId, o)) return;
+      origins.add(o);
+    }
+    throw new LedgerError("FORBIDDEN", `identity.ORIGIN_NOT_PROVEN: publisher ${publisherId} has no current ownership proof for any origin of this resource${origins.size ? ` (${[...origins].sort().join(", ")})` : ""}; nothing was registered`, { origins: [...origins].sort() });
+  }
+
   /**
    * Register an existing resource (for example one Search observed at a URL the publisher
    * published) to a publisher. Idempotent for the same publisher; FORBIDDEN when another
@@ -1141,6 +1302,7 @@ export class ResourceLedger {
       if (existing.publisherId !== publisherId) throw new LedgerError("FORBIDDEN", "this resource is registered by another publisher");
       return { registration: existing, created: false };
     }
+    await this.#mayAcquire(resource.id, resource.scopeKey, publisherId);
     const now = this.#now().toISOString();
     const reg: RegistrationRecord = { id: resource.id, resourceId: resource.id, publisherId, scopeKey: resource.scopeKey, registeredAt: now, observationId: "" };
     const ev: RegistrationEvent = { id: newId("rge", this.#now()), resourceId: resource.id, action: "registered", publisherId, actor, at: now, scopeKey: resource.scopeKey, ...(reason ? { reason } : {}) };
@@ -1165,6 +1327,7 @@ export class ResourceLedger {
     const { resource } = await this.#visibleResource(resourceId, viewer);
     const existing = await this.#get<RegistrationRecord>(C.registrations, resource.id);
     if (!existing || existing.publisherId !== fromPublisherId) throw new LedgerError("CONFLICT", "the resource is not registered to the transferring publisher");
+    await this.#mayAcquire(resource.id, resource.scopeKey, toPublisherId);
     const now = this.#now().toISOString();
     const next: RegistrationRecord = { ...strip(existing)!, publisherId: toPublisherId, registeredAt: now };
     const ev: RegistrationEvent = { id: newId("rge", this.#now()), resourceId: resource.id, action: "transferred", publisherId: toPublisherId, fromPublisherId, actor, at: now, scopeKey: resource.scopeKey, ...(reason ? { reason } : {}) };

@@ -152,6 +152,8 @@ test("same-origin redirects and redirect chains: bound to the final origin; a st
 test("an existing, registered resource cannot be attached to through a declared identifier", async () => {
   const t = setup();
   // A publisher registered an agent (identity on registered.test).
+  await t.ledger.recordOriginProof({ publisherId: "pub_owner", origin: origin("registered.test"), status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
+  await t.ledger.recordOriginProof({ publisherId: "pub_other", origin: origin("registered.test"), status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
   const reg = await t.ledger.observe(
     {
       source: { kind: "publisher", id: "pub_owner", adapter: "test", adapterVersion: "1" },

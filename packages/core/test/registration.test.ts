@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LedgerError } from "../src/index.js";
-import { PUBLIC, agentObservation, memoryLedger, publisher } from "./helpers.js";
+import { PUBLIC, agentObservation, memoryLedger, prove, publisher } from "./helpers.js";
 
 test("requireExisting records nothing when no resource matches", async () => {
   const ledger = memoryLedger();
@@ -39,6 +39,9 @@ test("descriptor availability follows the latest observed retrieval, without imp
 
 test("registration: the first publisher registers; another publisher is refused and nothing is written", async () => {
   const ledger = memoryLedger();
+  // Both prove the origin (e.g. a domain that changed hands): the holder rule still decides.
+  await prove(ledger, "pub_a");
+  await prove(ledger, "pub_b");
   const a = await ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a" });
   assert.equal(a.registered, true);
   assert.equal((await ledger.getRegistration(a.resourceId!, PUBLIC))!.publisherId, "pub_a");
@@ -61,6 +64,7 @@ test("registration: the first publisher registers; another publisher is refused 
 test("registration of a crawled resource: the first registrant claims it; crawled history stays", async () => {
   const ledger = memoryLedger();
   const crawled = await ledger.observe(agentObservation());
+  await prove(ledger, "pub_a");
   const reg = await ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a" });
   assert.equal(reg.resourceId, crawled.resourceId);
   assert.equal(reg.registered, true);
@@ -70,6 +74,8 @@ test("registration of a crawled resource: the first registrant claims it; crawle
 test("concurrent registrations by two publishers: exactly one wins", async () => {
   for (let round = 0; round < 5; round++) {
     const ledger = memoryLedger();
+    await prove(ledger, "pub_a");
+    await prove(ledger, "pub_b");
     const results = await Promise.allSettled(
       ["pub_a", "pub_b", "pub_a", "pub_b"].map((p) => ledger.observe(agentObservation({ source: publisher(p) }), { registrant: p })),
     );
@@ -85,6 +91,8 @@ test("concurrent registrations by two publishers: exactly one wins", async () =>
 
 test("merging resources registered by different publishers is refused", async () => {
   const ledger = memoryLedger();
+  await prove(ledger, "pub_a");
+  await prove(ledger, "pub_b", "https://other.example");
   const a = await ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a" });
   const b = await ledger.observe(
     agentObservation({ source: publisher("pub_b"), identifiers: [{ scheme: "a2a-agent-card", value: "https://other.example/card.json" }] }),
@@ -117,6 +125,8 @@ test("register binds an observed resource to one publisher; transfer moves it ex
   const { resourceId } = await ledger.observe(agentObservation());
   const a = await ledger.createPublisher({ name: "A", visibility: { scope: "public" } });
   const b = await ledger.createPublisher({ name: "B", kind: "organization", organizationId: "b", visibility: { scope: "public" } });
+  await prove(ledger, a.id);
+  await prove(ledger, b.id);
   const first = await ledger.register(resourceId!, PUBLIC, a.id, `publisher:${a.id}`);
   assert.equal(first.created, true);
   // Idempotent for the holder; refused for anyone else, under concurrency too.
@@ -140,7 +150,48 @@ test("concurrent registrations of one resource: exactly one publisher wins", asy
   const ledger = memoryLedger();
   const { resourceId } = await ledger.observe(agentObservation());
   const pubs = await Promise.all([1, 2, 3, 4].map((i) => ledger.createPublisher({ name: `P${i}`, visibility: { scope: "public" } })));
+  for (const p of pubs) await prove(ledger, p.id);
   const results = await Promise.allSettled(pubs.map((p) => ledger.register(resourceId!, PUBLIC, p.id, `publisher:${p.id}`)));
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   assert.ok(results.filter((r) => r.status === "rejected").every((r) => ((r as PromiseRejectedResult).reason as LedgerError).code === "FORBIDDEN"));
+});
+
+test("identity boundary: registering needs a current origin proof; only the publisher itself registers; holding stays compatible", async () => {
+  const ledger = memoryLedger();
+  const card = { scheme: "a2a-agent-card" as const, value: "https://travel.example.com/.well-known/agent-card.json" };
+  const code = (c: string, m: RegExp) => (e: LedgerError) => e.code === c && m.test(e.message);
+  // No proof: refused through observe and through register, and nothing is written.
+  await assert.rejects(ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a" }), code("FORBIDDEN", /ORIGIN_NOT_PROVEN/));
+  const crawled = await ledger.observe(agentObservation());
+  await assert.rejects(ledger.register(crawled.resourceId!, PUBLIC, "pub_a", "publisher:pub_a"), code("FORBIDDEN", /ORIGIN_NOT_PROVEN/));
+  assert.equal(await ledger.getRegistration(crawled.resourceId!, PUBLIC), null);
+  assert.equal((await ledger.history(crawled.resourceId!, PUBLIC)).observations.length, 1);
+  // An explicit authority naming an unproven origin is refused, never narrowed.
+  await assert.rejects(ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a", authority: { origins: ["https://travel.example.com"], publisherId: "pub_a" } }), code("FORBIDDEN", /ORIGIN_NOT_PROVEN/));
+  // A registrant observation must come from that publisher: not a crawler, a federation import or another publisher.
+  await prove(ledger, "pub_a");
+  await assert.rejects(ledger.observe(agentObservation(), { registrant: "pub_a" }), code("FORBIDDEN", /REGISTRANT_SOURCE/));
+  await assert.rejects(ledger.observe(agentObservation({ source: { ...publisher("pub_a"), kind: "federation" } }), { registrant: "pub_a" }), code("FORBIDDEN", /REGISTRANT_SOURCE/));
+  await assert.rejects(ledger.observe(agentObservation({ source: publisher("pub_b") }), { registrant: "pub_a" }), code("FORBIDDEN", /REGISTRANT_SOURCE/));
+  await assert.rejects(ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a", authority: { networkId: "net_x" } }), code("FORBIDDEN", /NETWORK_REGISTRANT/));
+  await assert.rejects(ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a", authority: { publisherId: "pub_b" } }), code("FORBIDDEN", /OTHER_PUBLISHER/));
+  // With the proof: registered. A federation-ref-only resource can never be registered.
+  const reg = await ledger.observe(agentObservation({ source: publisher("pub_a") }), { registrant: "pub_a" });
+  assert.equal(reg.registered, true);
+  const fed = await ledger.observe(agentObservation({ source: { ...publisher("per_x"), kind: "federation" }, identifiers: [{ scheme: "federation-ref", value: "net_x/res_1" }] }), { authority: { networkId: "net_x" } });
+  await assert.rejects(ledger.register(fed.resourceId!, PUBLIC, "pub_a", "publisher:pub_a"), code("FORBIDDEN", /ORIGIN_NOT_PROVEN/));
+  // The proof is revoked: the holder keeps updating what it holds; it cannot acquire anything new there.
+  await ledger.recordOriginProof({ publisherId: "pub_a", origin: "https://travel.example.com", status: "revoked", method: "operator", checkedAt: "2026-12-02T00:00:00.000Z", recordedBy: "test", reason: "domain sold" });
+  const upd = await ledger.observe(agentObservation({ source: publisher("pub_a"), identifiers: [card], observedAt: "2026-12-03T00:00:00.000Z" }), { registrant: "pub_a" });
+  assert.equal(upd.resourceId, reg.resourceId);
+  await assert.rejects(
+    ledger.observe(agentObservation({ source: publisher("pub_a"), identifiers: [{ scheme: "a2a-agent-card", value: "https://travel.example.com/other/agent-card.json" }] }), { registrant: "pub_a" }),
+    code("FORBIDDEN", /ORIGIN_NOT_PROVEN/),
+  );
+  // The proof history is kept.
+  const proof = await ledger.originProof("pub_a", "https://travel.example.com");
+  assert.deepEqual(proof!.history.map((h) => h.status), ["verified", "revoked"]);
+  // A publisher's own namespace needs no origin proof.
+  const own = await ledger.observe(agentObservation({ source: publisher("pub_c"), identifiers: [{ scheme: "publisher-ref", value: "pub_c/agent" }] }), { registrant: "pub_c" });
+  assert.equal(own.registered, true);
 });

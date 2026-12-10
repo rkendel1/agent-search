@@ -20,6 +20,8 @@
   .state { font-weight: 600; }
   code, pre { background: #f2f4f8; padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
   pre { padding: 8px; overflow: auto; max-height: 300px; white-space: pre-wrap; word-break: break-all; }
+  .warn { color: #8a5a00; }
+  dl.dist { margin: 8px 0; } dl.dist dt { font-weight: 600; margin-top: 6px; } dl.dist dd { margin: 0 0 0 16px; color: #5b6475; }
   .actions { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
 </style>
 </head>
@@ -29,12 +31,23 @@
 <form id="key-form"><input id="key" class="wide" type="password" autocomplete="off" placeholder="operator key" aria-label="Operator key"><button type="submit">Use key</button></form>
 <div id="who" class="muted"></div>
 <div id="app" hidden>
+  <h2>What each term means here</h2>
+  <dl class="dist">
+    <dt>Network identity</dt><dd>Which installation a record came from: a network id bound to public keys by a signed identity document. It says nothing about the publisher or the record.</dd>
+    <dt>Publisher identity</dt><dd>Who the origin network says published a record. Ownership of a publisher is proven only at that network; it is reported here, never re-granted.</dd>
+    <dt>Signing key</dt><dd>The key that signed a record. A valid signature proves which network sent it and that it was not altered — not that it is true, current, or safe.</dd>
+    <dt>Peer trust</dt><dd>Your decision, made with a fingerprint you confirmed out of band, to accept a peer's keys. Fetching a key from a peer never trusts it.</dd>
+    <dt>Verification result</dt><dd>What this installation checked itself (endpoints, protocol, ownership). Independent of signatures; only local verification earns verified labels.</dd>
+  </dl>
+  <h2>This installation's signing identity</h2>
+  <div id="identity"></div>
   <h2>Add a peer</h2>
   <form id="add-form">
     <input id="p-name" placeholder="name" aria-label="Peer name">
     <input id="p-url" class="wide" placeholder="https://search.example.org (base URL)" aria-label="Base URL">
     <input id="p-net" placeholder="net_… (from the peer's operator)" aria-label="Network id">
     <input id="p-env" placeholder="credential env var" aria-label="Credential environment variable">
+    <input id="p-fp" class="wide" placeholder="sha256:… signing key fingerprint (confirmed with the peer's operator)" aria-label="Signing key fingerprint">
     <button type="submit">Add (disabled, review policy)</button>
   </form>
   <h2>Peers</h2>

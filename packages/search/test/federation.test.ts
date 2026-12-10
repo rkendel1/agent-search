@@ -52,6 +52,7 @@ const aUrl = () => `http://127.0.0.1:${aPort}`;
 let aAdmin = "";
 let aNet = "";
 let aFedKey = "";
+let aFingerprint = "";
 
 let bDir = "";
 let offsetB = 0;
@@ -229,6 +230,9 @@ test("1-3: A publishes; B registers A as a pinned peer with a key A issued; B sy
   aNet = info.network.id;
   assert.match(aNet, /^net_/);
   assert.equal(info.network.name, "Installation A");
+  // Slice 10: with the network id, A's operator gives out its signing key's fingerprint.
+  aFingerprint = info.identity.keys.find((k: any) => k.kid === info.identity.currentKid).fingerprint;
+  assert.match(aFingerprint, /^sha256:[a-f0-9]{64}$/);
   const fk = JSON.parse(await cliA("federation", "key", "create", "--name", "installation-b", "--json"));
   aFedKey = fk.secret;
   secrets.push(aFedKey);
@@ -242,10 +246,10 @@ test("1-3: A publishes; B registers A as a pinned peer with a key A issued; B sy
   assert.equal((await call(aUrl(), "GET", "/v1/federation", aAdmin)).status, 403, "the operator's admin key is not a federation key");
 
   // B registers A: disabled and least permissive by default.
-  const added = await B("POST", "/v1/admin/peers", bAdmin, { name: "Installation A", baseUrl: aUrl(), networkId: aNet, credentialEnv: "PEER_A_KEY" });
+  const added = await B("POST", "/v1/admin/peers", bAdmin, { name: "Installation A", baseUrl: aUrl(), networkId: aNet, credentialEnv: "PEER_A_KEY", fingerprint: aFingerprint });
   peerId = added.peer.id;
   assert.equal(added.peer.enabled, false);
-  assert.deepEqual(added.peer.policy, { newPublications: "review", updates: "review", visible: false, requireLocalVerification: true });
+  assert.deepEqual(added.peer.policy, { newPublications: "review", updates: "review", visible: false, requireLocalVerification: true, legacyUnsigned: "refuse", acceptLinkedRotations: false });
   assert.ok(!JSON.stringify(added).includes(aFedKey), "the key is never stored or returned");
   assert.equal((await B("POST", `/v1/admin/peers/${peerId}/sync`, bAdmin)).sync.outcome, "skipped", "a disabled peer is not synced");
 
@@ -473,7 +477,8 @@ test("15: A cannot modify B: no write path, no configuration change, nothing loc
   }
   // B's peer configuration changed only by B's operator: every history entry is the operator's.
   const peer = (await B("GET", `/v1/admin/peers/${peerId}`, bAdmin)).peer;
-  assert.ok(peer.history.every((h: any) => h.by === "operator:cli"), JSON.stringify(peer.history));
+  // Slice 10: B's own sync also records what it verified about A's identity (never a key change: those need the operator).
+  assert.ok(peer.history.every((h: any) => h.by === "operator:cli" || (h.by === "sync" && ["trust.identity-accepted", "trust.signed-since"].includes(h.action))), JSON.stringify(peer.history));
   assert.equal(peer.networkId, aNet);
   assert.equal(peer.policy.requireLocalVerification, true);
   // B's local resource is untouched by federation: no claim from a peer, still registered to Carol.
