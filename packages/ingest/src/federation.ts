@@ -1569,7 +1569,21 @@ export class FederationService {
   }
 
   async syncs(peerId: string, limit = 50): Promise<SyncRecord[]> {
-    return (await all<SyncRecord>(this.#db, SYNCS, [{ field: "peerId", eq: peerId }], 2000)).map((s) => strip<SyncRecord>(s)).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, Math.min(limit, 500));
+    // Newest first from the database itself: reading a bounded number and sorting afterwards
+    // showed the oldest history once a peer had more syncs than the bound.
+    const page = (await this.#db.query({ collection: SYNCS, where: [{ field: "peerId", eq: peerId }], orderBy: [{ field: "startedAt", direction: "desc" }], limit: Math.max(1, Math.min(limit, 500)) } as never)) as unknown as { records: SyncRecord[] };
+    return page.records.map((s) => strip<SyncRecord>(s));
+  }
+
+  /**
+   * Retention: delete sync records that started before `before`, at most `max` per call. Sync
+   * records are operational history, not evidence: provenance, signatures and imports are kept
+   * in their own records and are never pruned. Returns how many were deleted.
+   */
+  async pruneSyncs(before: Date, max = 1000): Promise<number> {
+    const page = (await this.#db.query({ collection: SYNCS, where: [{ field: "startedAt", lt: before.toISOString() }], limit: Math.max(1, Math.min(max, 5000)) } as never)) as unknown as { records: (SyncRecord & { id: string })[] };
+    for (const r of page.records) await this.#db.collection(SYNCS).delete(r.id);
+    return page.records.length;
   }
 
   /** Per-peer policy as the index reader needs it: which peers' imports are hidden, and which need local verification. */

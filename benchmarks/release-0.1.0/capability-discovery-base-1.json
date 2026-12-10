@@ -1,0 +1,57 @@
+{
+  "node": "v24.22.3",
+  "store": "memory",
+  "corpus": {
+    "capabilitiesIndexed": 2000,
+    "documents": 2110,
+    "byType": {
+      "api": 40,
+      "capability": 2000,
+      "agent": 50,
+      "mcp_server": 20
+    }
+  },
+  "crawl": {
+    "documents": 90,
+    "ms": 2721.8
+  },
+  "publish": {
+    "servers": 20,
+    "toolsPerServer": 25,
+    "ms": 542.6
+  },
+  "rebuild": {
+    "ms": 16062.5,
+    "indexed": 2110
+  },
+  "latencyMs": [
+    {
+      "label": "discover: intent",
+      "n": 200,
+      "p50": 1.79,
+      "p95": 2.6,
+      "max": 7.11
+    },
+    {
+      "label": "discover: intent + protocol filter",
+      "n": 200,
+      "p50": 1.35,
+      "p95": 1.69,
+      "max": 2.64
+    },
+    {
+      "label": "discover: intent + input field + auth filter",
+      "n": 200,
+      "p50": 1.38,
+      "p95": 1.87,
+      "max": 5.32
+    },
+    {
+      "label": "capability detail",
+      "n": 200,
+      "p50": 0.67,
+      "p95": 0.95,
+      "max": 2.45
+    }
+  ]
+}

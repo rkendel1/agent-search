@@ -1,0 +1,17 @@
+{
+  "node": "v24.22.3",
+  "storage": "file",
+  "initMs": 750,
+  "startToReadyMs": 667,
+  "rssAtReadyMb": 103.5,
+  "idleSeconds": 30,
+  "rssAfterIdleMb": 109.7,
+  "searchLimit50": {
+    "requests": 2000,
+    "p50": 44.48,
+    "p95": 59.45,
+    "max": 81.25
+  },
+  "storeGrowthBytesPerRequest": 3357,
+  "rssAfterRequestsMb": 162.2
+}

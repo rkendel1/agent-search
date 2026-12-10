@@ -4,19 +4,24 @@
 // command, duration, tests, passes, failures, skips. Nothing is retried; a failed run is a
 // failed run.
 //
-//   node scripts/repeat-runs.mjs [--report <file.json>] [--groups full,two-install,...]
+//   node scripts/repeat-runs.mjs [--report <file.json>] [--logs <dir>] [--groups full,two-install,...]
+//
+// --logs keeps the complete output of every run (<group>-<n>.log), so a failure can be
+// diagnosed from the run that showed it rather than by reproducing it.
 //
 // Build first (npm run build). Exit status 1 if any run failed.
 
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { cpus, totalmem } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
 const report = args.includes("--report") ? args[args.indexOf("--report") + 1] : undefined;
+const logs = args.includes("--logs") ? resolve(args[args.indexOf("--logs") + 1]) : undefined;
+if (logs) mkdirSync(logs, { recursive: true });
 const only = args.includes("--groups") ? new Set(args[args.indexOf("--groups") + 1].split(",")) : null;
 
 const nodeTest = (cwd, files, pattern) => ({ cmd: process.execPath, argv: ["--test", "--test-concurrency=1", ...(pattern ? ["--test-name-pattern", pattern] : []), ...files], cwd: resolve(ROOT, cwd) });
@@ -38,6 +43,7 @@ for (const g of GROUPS) {
     const t = Date.now();
     const r = spawnSync(g.cmd, g.argv, { cwd: g.cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: process.env });
     const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    if (logs) writeFileSync(join(logs, `${g.id}-${i}.log`), out);
     const sum = (k) => [...out.matchAll(new RegExp(`^ℹ ${k} (\\d+)$`, "gm"))].reduce((a, m) => a + Number(m[1]), 0);
     const rec = {
       group: g.id,

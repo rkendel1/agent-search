@@ -60,7 +60,9 @@ function rec(net, i) {
     verification: { availability: "available", labels: [] },
     updatedAt: "2026-01-01T00:00:00.000Z",
   };
-  return { ...body, sequence: `2026-01-01T00:00:00.000Z~${id}`, revision: `sha256:${sha(JSON.stringify(body))}` };
+  // The revision digests the record without updatedAt (Slice 10; see revisionMatches).
+  const { updatedAt: _u, ...rev } = body;
+  return { ...body, sequence: `2026-01-01T00:00:00.000Z~${id}`, revision: `sha256:${sha(JSON.stringify(rev))}` };
 }
 
 const dirs = [];

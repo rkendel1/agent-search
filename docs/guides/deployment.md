@@ -163,5 +163,5 @@ Full procedure, tested paths and rollback: [upgrade](../operations/upgrade.md). 
 
 ## What it does not do
 
-- It does not bill. Usage records (`usage_events`) count requests, results, ingest runs and renders per key. They are operational data, not invoices.
+- It does not bill. Usage records (`usage_events`) count requests, results, ingest runs and renders per key. They are operational data, not invoices, and are kept for `limits.historyRetentionDays` (default 7) days, as are federation sync records.
 - It does not crawl without bounds. Every run has a request budget, a depth limit, per-host exclusivity and robots.txt checks.

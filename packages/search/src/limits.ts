@@ -71,6 +71,17 @@ export class UsageRecorder {
     await this.#db.collection(USAGE).insert({ id, at: at.toISOString(), ...event } as never, id, { requireAbsent: true });
   }
 
+  /**
+   * Retention: delete usage events recorded before `before`, at most `max` per call. Hourly
+   * budgets read only the last hour, so any retention of a day or more leaves them unchanged.
+   * Returns how many were deleted.
+   */
+  async prune(before: Date, max = 1000): Promise<number> {
+    const page = (await this.#db.query({ collection: USAGE, where: [{ field: "at", lt: before.toISOString() }], limit: Math.max(1, Math.min(max, 5000)) } as never)) as unknown as { records: { id: string }[] };
+    for (const r of page.records) await this.#db.collection(USAGE).delete(r.id);
+    return page.records.length;
+  }
+
   /** Successful uses of a capability by a credential since a time (bounded scan). */
   async count(credentialId: string, capability: string, since: Date): Promise<number> {
     let n = 0;

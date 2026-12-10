@@ -249,6 +249,14 @@ export class SearchRuntime {
  * writes a heartbeat. Any number may run: job leases and the index writer lease keep
  * work single-owner.
  */
+/**
+ * Operational-history retention: a pass every 5 minutes per worker, each deleting at most
+ * PRUNE_BATCHES x PRUNE_BATCH records of each kind (120 000 an hour), so one tick stays bounded.
+ */
+const PRUNE_INTERVAL_MS = 5 * 60_000;
+const PRUNE_BATCH = 1000;
+const PRUNE_BATCHES = 10;
+
 export class SearchWorker {
   readonly #rt: SearchRuntime;
   readonly #id: string;
@@ -260,6 +268,7 @@ export class SearchWorker {
   readonly #inflight = new Set<Promise<unknown>>();
   readonly #busyHosts = new Set<string>();
   readonly #startedAt = new Date().toISOString();
+  #prunedAt = 0;
 
   constructor(rt: SearchRuntime, options: { concurrency?: number; pollMs?: number } = {}) {
     this.#rt = rt;
@@ -343,6 +352,32 @@ export class SearchWorker {
     } catch (e) {
       rt.log("index.projection.error", { message: (e as Error).message.slice(0, 300) });
     }
+    if (Date.now() - this.#prunedAt >= PRUNE_INTERVAL_MS) {
+      this.#prunedAt = Date.now();
+      await this.prune().catch((e) => rt.log("retention.error", { message: (e as Error).message.slice(0, 300) }));
+    }
+  }
+
+  /**
+   * Retention of operational history (`limits.historyRetentionDays`): usage events and federation
+   * sync records older than that are deleted, at most PRUNE_BATCHES x PRUNE_BATCH of each per
+   * call. A larger backlog drains over successive passes. Exposed for tests.
+   */
+  async prune(now = new Date()): Promise<{ usage: number; syncs: number }> {
+    const before = new Date(now.getTime() - this.#rt.config.limits.historyRetentionDays * 86_400_000);
+    const drain = async (one: () => Promise<number>) => {
+      let n = 0;
+      for (let b = 0; b < PRUNE_BATCHES; b++) {
+        const d = await one();
+        n += d;
+        if (d < PRUNE_BATCH) break;
+      }
+      return n;
+    };
+    const usage = await drain(() => this.#rt.usage.prune(before, PRUNE_BATCH));
+    const syncs = await drain(() => this.#rt.federation.pruneSyncs(before, PRUNE_BATCH));
+    if (usage || syncs) this.#rt.log("retention.pruned", { usage, syncs, before: before.toISOString() });
+    return { usage, syncs };
   }
 
   async #run(): Promise<void> {

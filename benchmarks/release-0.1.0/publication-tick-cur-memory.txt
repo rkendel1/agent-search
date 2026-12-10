@@ -1,0 +1,3 @@
+memory n=100: create 1.0 ms/publication; publication tick gated 0.1 ms (min 0.0, max 0.2), scan 1.0 ms (min 0.8, max 1.2); verification tick gated 0.0 ms (min 0.0, max 0.1), scan 0.7 ms (min 0.7, max 1.1)
+memory n=500: create 2.8 ms/publication; publication tick gated 0.0 ms (min 0.0, max 0.1), scan 5.5 ms (min 5.2, max 8.8); verification tick gated 0.0 ms (min 0.0, max 0.1), scan 3.1 ms (min 2.9, max 3.6)
+memory n=2000: create 6.9 ms/publication; publication tick gated 0.0 ms (min 0.0, max 0.0), scan 20.7 ms (min 17.1, max 24.1); verification tick gated 0.0 ms (min 0.0, max 0.2), scan 14.2 ms (min 13.0, max 25.8)

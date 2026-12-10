@@ -66,6 +66,7 @@ Unknown keys are refused, at the top level and in every section. A typo such as 
 | `limits.ingestRunsPerHour`, `browsePerHour`, `webQueriesPerHour`, `retrievePerHour` | integer 0–100000 |
 | `limits.ingestMaxRequests` | integer 1–1000 (the discovery hard cap) |
 | `limits.maxBodyBytes` | integer 1024–16 MiB |
+| `limits.historyRetentionDays` | integer 1–3650 (default 7): days of usage events and federation sync records kept; evidence is never pruned |
 | `web.provider` | `brave` |
 | `web.termsAcknowledged` | string |
 | `web.baseUrl` | absolute http(s) URL |
