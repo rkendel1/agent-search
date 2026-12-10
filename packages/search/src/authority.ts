@@ -24,13 +24,18 @@ type AuthorizationDecision = Awaited<ReturnType<ServiceAuthorizer["authorize"]>>
 
 export const APPLICATION_ID = "dev.appport.search";
 export const OPERATOR_ID = "operator:cli";
-export const PERMISSIONS = ["search.read", "search.web", "search.ingest", "search.browse", "search.admin", "search.publish"] as const;
+export const PERMISSIONS = ["search.read", "search.web", "search.ingest", "search.browse", "search.admin", "search.publish", "search.federate"] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 /** Keys used from web pages may only read. */
 /** A browser key is visible in page source: it may search (index, and the web when granted), nothing else. */
 export const BROWSER_KEY_PERMISSIONS: readonly Permission[] = ["search.read", "search.web"];
 /** A publisher key acts for one publisher: it may read the catalog and manage that publisher's publications, nothing else. */
 export const PUBLISHER_KEY_PERMISSIONS: readonly Permission[] = ["search.read", "search.publish"];
+/**
+ * A federation key is issued to another Search installation (a peer): it may read this
+ * installation's public federation feed and nothing else. It cannot search, publish or ingest.
+ */
+export const FEDERATION_KEY_PERMISSIONS: readonly Permission[] = ["search.federate"];
 
 export const searchExtension = defineServicesExtension({
   id: "search",
@@ -43,6 +48,8 @@ export const searchExtension = defineServicesExtension({
     { name: "search.admin", operation: "admin", effect: "consequential", resource: "searchindex" },
     // Managing one publisher's publications. The grant names the publisher; the decision checks it.
     { name: "search.publish", operation: "publish", effect: "consequential", resource: "searchindex" },
+    // Reading the public federation feed (another installation pulling discovery records).
+    { name: "search.federate", operation: "federate", effect: "observation", resource: "searchindex" },
   ],
 });
 
@@ -189,6 +196,11 @@ export class KeyManager {
     });
     if (origins.length && permissions.some((p) => !BROWSER_KEY_PERMISSIONS.includes(p))) {
       throw new AuthorityError("INVALID_ARGUMENT", "a key usable from browsers (with origins) may only have search.read and search.web");
+    }
+    if (permissions.includes("search.federate")) {
+      if (permissions.length !== 1) throw new AuthorityError("INVALID_ARGUMENT", "a federation key may only have search.federate");
+      if (origins.length) throw new AuthorityError("INVALID_ARGUMENT", "a federation key cannot be used from a browser");
+      if (scopes.length !== 1 || scopes[0] !== "public") throw new AuthorityError("INVALID_ARGUMENT", "a federation key reads the public scope only");
     }
     if (permissions.includes("search.publish") && !input.publisherId) throw new AuthorityError("INVALID_ARGUMENT", "search.publish is granted only on a publisher key (give publisherId)");
     if (input.publisherId !== undefined) {

@@ -6,3 +6,4 @@ export { DOCUMENT_RETIRE_PREFIX, advertisedBy, reconcileAdvertised, type Reconci
 export * from "./publications.js";
 export * from "./verification.js";
 export { DueWatermark, NEVER } from "./due.js";
+export * from "./federation.js";

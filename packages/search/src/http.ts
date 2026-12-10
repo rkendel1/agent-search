@@ -96,6 +96,23 @@ export const ROUTES: Route[] = [
   ...(["publish", "refresh", "retire", "reactivate", "visibility", "transfer", "accept"] as const).map(
     (action): Route => ({ method: "POST", pattern: new RegExp(`^/v1/publications/([^/]+)/${action}$`), capability: `search.publication.${action}`, input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) }),
   ),
+  // Federation export (a peer's federation key).
+  { method: "GET", pattern: /^\/v1\/federation$/, capability: "search.federation.info", input: () => ({}) },
+  { method: "GET", pattern: /^\/v1\/federation\/changes$/, capability: "search.federation.changes", input: (_m, u) => ({ ...(qp(u, "cursor") ? { cursor: qp(u, "cursor") } : {}), ...(qint(u, "limit") !== undefined ? { limit: qint(u, "limit") } : {}) }) },
+  { method: "GET", pattern: /^\/v1\/federation\/publications\/([^/]+)$/, capability: "search.federation.publication", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  // Federation operator.
+  { method: "GET", pattern: /^\/v1\/admin\/federation$/, capability: "search.admin.federation.network", input: () => ({}) },
+  { method: "POST", pattern: /^\/v1\/admin\/federation\/keys$/, capability: "search.admin.federation.keys.create", input: (_m, _u, b) => b ?? {} },
+  { method: "GET", pattern: /^\/v1\/admin\/peers$/, capability: "search.admin.peers.list", input: () => ({}) },
+  { method: "POST", pattern: /^\/v1\/admin\/peers$/, capability: "search.admin.peers.add", input: (_m, _u, b) => b ?? {} },
+  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)$/, capability: "search.admin.peers.get", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)$/, capability: "search.admin.peers.update", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
+  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)\/sync$/, capability: "search.admin.peers.sync", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)\/syncs$/, capability: "search.admin.peers.syncs", input: (m, u) => ({ id: decodeURIComponent(m[1]!), ...(qint(u, "limit") !== undefined ? { limit: qint(u, "limit") } : {}) }) },
+  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)\/imports$/, capability: "search.admin.peers.imports", input: (m, u) => ({ id: decodeURIComponent(m[1]!), ...(qp(u, "status") ? { status: qp(u, "status") } : {}) }) },
+  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)\/remove$/, capability: "search.admin.peers.remove", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
+  { method: "GET", pattern: /^\/v1\/admin\/imports$/, capability: "search.admin.peers.imports", input: (_m, u) => ({ ...(qp(u, "status") ? { status: qp(u, "status") } : {}) }) },
+  { method: "POST", pattern: /^\/v1\/admin\/imports\/([^/]+)\/review$/, capability: "search.admin.imports.review", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
   // Operator.
   { method: "POST", pattern: /^\/v1\/admin\/publishers$/, capability: "search.admin.publishers.create", input: (_m, _u, b) => b ?? {} },
   { method: "GET", pattern: /^\/v1\/admin\/publications$/, capability: "search.admin.publishers.list", input: () => ({}) },
@@ -162,6 +179,8 @@ export async function startHttp(rt: SearchRuntime, options: { port?: number; hos
     ledger: rt.ledger,
     publications: rt.publications,
     verification: rt.verification,
+    feed: rt.feed,
+    federation: rt.federation,
     keys: rt.keys,
     services: rt.services,
     browser: rt.browser,

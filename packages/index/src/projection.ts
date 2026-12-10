@@ -119,11 +119,45 @@ export interface IndexDoc {
   native?: NativeIdentity;
   availability: string;
   publisherClaimed: boolean;
+  /**
+   * Present when the resource was imported from a federation peer: where it came from, as that
+   * peer's own statements. Not a ranking signal and not evidence.
+   */
+  federation?: FederationOrigin;
   lastObservedAt?: string;
   terms: Record<string, number>;
   length: number;
   /** Digest of everything above: unchanged digest, no write. */
   hash: string;
+}
+
+export interface FederationOrigin {
+  peerId: string;
+  peerName?: string;
+  networkId: string;
+  networkName?: string;
+  remoteResourceId?: string;
+  remotePublicationId?: string;
+  remoteLifecycle?: string;
+  publisher?: { id: string; name?: string; ownership?: string };
+  receivedAt?: string;
+}
+
+/** The federation origin of a resource, from the import's provenance statements. */
+export function federationOrigin(d: Record<string, unknown>): FederationOrigin | undefined {
+  const p = d["federation.provenance"];
+  if (!isObj(p) || typeof p["peerId"] !== "string" || typeof p["networkId"] !== "string") return undefined;
+  const pub = d["federation.publisher"];
+  const s = (v: unknown, max = 200) => (typeof v === "string" ? v.slice(0, max) : undefined);
+  const o: FederationOrigin = { peerId: p["peerId"], networkId: p["networkId"] };
+  if (s(p["peerName"])) o.peerName = s(p["peerName"])!;
+  if (s(p["networkName"])) o.networkName = s(p["networkName"])!;
+  if (s(p["remoteResourceId"])) o.remoteResourceId = s(p["remoteResourceId"])!;
+  if (s(p["remotePublicationId"])) o.remotePublicationId = s(p["remotePublicationId"])!;
+  if (s(p["lifecycle"])) o.remoteLifecycle = s(p["lifecycle"])!;
+  if (s(p["receivedAt"])) o.receivedAt = s(p["receivedAt"])!;
+  if (isObj(pub) && typeof pub["id"] === "string") o.publisher = { id: pub["id"].slice(0, 200), ...(s(pub["name"]) ? { name: s(pub["name"])! } : {}), ...(isObj(pub["ownership"]) && s(pub["ownership"]["status"]) ? { ownership: s(pub["ownership"]["status"])! } : {}) };
+  return o;
 }
 
 const str = (v: unknown, max = 2000): string | undefined => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
@@ -307,6 +341,7 @@ export async function projectResource(ledger: ResourceLedger, resourceId: string
     ...(native ? { native } : {}),
     availability: view.evidence.availability,
     publisherClaimed: view.evidence.declaredBy.some((k) => k.startsWith("publisher:")),
+    ...(federationOrigin(d) ? { federation: federationOrigin(d)! } : {}),
     ...(view.lastObservedAt ? { lastObservedAt: view.lastObservedAt } : {}),
     terms,
     length,

@@ -1,7 +1,7 @@
 import { LedgerError, RESOURCE_TYPES, visibilityOfScope, type RelationshipKind, type ResourceLedger, type ResourceView, type Viewer } from "@appport/search-core";
-import { IndexReader, MAX_LIMIT, MAX_QUERY_CHARS, SearchError, effectiveLabels, type Hit, type QueryFilters } from "./reader.js";
+import { IndexReader, MAX_LIMIT, MAX_QUERY_CHARS, SearchError, effectiveLabels, type FederationReadPolicy, type Hit, type QueryFilters } from "./reader.js";
 import { createHash } from "node:crypto";
-import { capabilityFacet as capabilityFacetOf, nativeIdentity, type CapabilityFacet, type NativeIdentity, type SchemaField } from "./projection.js";
+import { capabilityFacet as capabilityFacetOf, federationOrigin, nativeIdentity, type FederationOrigin, type CapabilityFacet, type NativeIdentity, type SchemaField } from "./projection.js";
 import { IndexProjector, readState, type IndexState, type StoredDoc } from "./store.js";
 import { tokenize } from "./text.js";
 
@@ -40,6 +40,9 @@ export interface Evidence {
 }
 
 export interface SearchResult {
+  /** "federated": imported from a federation peer (see `federation`); "local": recorded here. */
+  origin: "local" | "federated";
+  federation?: FederationOrigin;
   id: string;
   type: string;
   title: string;
@@ -149,6 +152,10 @@ export interface SearchApiOptions {
   /** A record not observed for longer than this is reported stale. A policy, not a protocol rule. Default 30. */
   staleAfterDays?: number;
   now?: () => Date;
+  /** The operator's per-peer visibility, applied to every query. Absent: no federation. */
+  federationPolicy?: () => Promise<FederationReadPolicy>;
+  /** Current state of a federation peer, for "is the remote still available". */
+  peerStatus?: (peerId: string) => Promise<{ name: string; state: string; lastSuccessAt?: string; lastAttemptAt?: string; removed: boolean; enabled: boolean } | null>;
 }
 
 export function viewerOf(scopeKeys: readonly string[]): Viewer {
@@ -191,6 +198,9 @@ function toResult(hit: Hit, now: Date, staleMs: number): SearchResult {
     matchedTerms: hit.matchedTerms,
     ...(d.capability ? { capability: d.capability } : {}),
     ...(d.native ? { native: d.native } : {}),
+    // Where the record came from. Federation is provenance, never a ranking signal.
+    origin: d.federation ? "federated" : "local",
+    ...(d.federation ? { federation: d.federation } : {}),
     evidence: {
       indexed: { generation: d.gen, indexedAt: d.indexedAt },
       retrieved: { methods: d.retrievalMethods, ...(d.lastObservedAt ? { lastObservedAt: d.lastObservedAt } : {}) },
@@ -215,6 +225,9 @@ export class SearchApi {
   readonly #interval: number;
   readonly #now: () => Date;
   readonly #staleMs: number;
+  readonly #federationPolicy: SearchApiOptions["federationPolicy"];
+  readonly #peerStatus: SearchApiOptions["peerStatus"];
+  #policyCache: { at: number; value: FederationReadPolicy } | null = null;
   #lastRefresh = 0;
 
   constructor(options: SearchApiOptions) {
@@ -224,6 +237,78 @@ export class SearchApi {
     this.#interval = options.refreshIntervalMs ?? 1000;
     this.#now = options.now ?? (() => new Date());
     this.#staleMs = (options.staleAfterDays ?? 30) * DAY_MS;
+    this.#federationPolicy = options.federationPolicy;
+    this.#peerStatus = options.peerStatus;
+  }
+
+  /** Peer policy, read at most once a second (a policy change applies within that). */
+  async #policy(): Promise<FederationReadPolicy | undefined> {
+    if (!this.#federationPolicy) return undefined;
+    const t = this.#now().getTime();
+    if (this.#policyCache && t - this.#policyCache.at < 1000) return this.#policyCache.value;
+    const value = await this.#federationPolicy();
+    this.#policyCache = { at: t, value };
+    return value;
+  }
+
+  /**
+   * For an imported resource: who published it, which network first recorded it, which peer
+   * introduced it, whether this installation verified it, what the originating network reports,
+   * whether the peer is still reachable, and the record behind each answer. Null for local ones.
+   */
+  async #federationOf(view: ResourceView, viewer: Viewer) {
+    const origin = federationOrigin(view.display);
+    if (!origin) return null;
+    const claimOf = (predicate: string) => view.claims[predicate]?.find((c) => c.source.kind === "federation");
+    const prov = claimOf("federation.provenance");
+    const pub = claimOf("federation.publisher");
+    const remote = claimOf("federation.remoteVerification");
+    // A capability is checked through the resource that exposes it.
+    let checked = view;
+    if (view.resource.type === "capability") {
+      const provider = view.relationships.incoming.find((r) => r.kind === "exposes" || r.kind === "implements");
+      if (provider) checked = await this.#ledger.describe(provider.from, viewer).catch(() => view);
+    }
+    const local = (await this.#ledger.verifications(checked.resource.id, viewer, { dimension: "protocol" }).catch(() => [])).slice(-20);
+    const latest = (target: (t: string) => boolean) => [...local].reverse().find((v) => target(v.target ?? ""));
+    const descriptor = latest((t) => t.endsWith(":descriptor"));
+    const consistency = latest((t) => t === "federation:declared-consistency");
+    const associations = (await this.#ledger.associations(checked.resource.id, viewer).catch(() => [])).filter((a) => a.status === "current").slice(0, 20);
+    const peer = this.#peerStatus ? await this.#peerStatus(origin.peerId).catch(() => null) : null;
+    const now = this.reader.now().toISOString();
+    const pv = (prov?.value ?? {}) as Record<string, unknown>;
+    return {
+      origin: "federated" as const,
+      publishedBy: pub
+        ? { ...(pub.value as object), statedBy: origin.networkId, basis: "declared by the originating network; this installation did not verify the publisher's identity or ownership" }
+        : { unknown: true },
+      firstRecordedBy: { networkId: origin.networkId, ...(origin.networkName ? { networkName: origin.networkName } : {}), basis: "the network whose feed carried the publication as its own; transitive re-export is not supported" },
+      introducedBy: { peerId: origin.peerId, ...(origin.peerName ? { peerName: origin.peerName } : {}), ...(typeof pv["peerBaseUrl"] === "string" ? { baseUrl: pv["peerBaseUrl"] } : {}), basis: "a peer this installation's operator registered and pinned to that network id" },
+      remote: {
+        ...(origin.remoteResourceId ? { resourceId: origin.remoteResourceId } : {}),
+        ...(origin.remotePublicationId ? { publicationId: origin.remotePublicationId } : {}),
+        ...(typeof pv["revision"] === "string" ? { revision: pv["revision"] } : {}),
+        ...(typeof pv["canonicalUrl"] === "string" ? { canonicalUrl: pv["canonicalUrl"] } : {}),
+        ...(origin.remoteLifecycle ? { lifecycle: origin.remoteLifecycle } : {}),
+        ...(origin.receivedAt ? { receivedAt: origin.receivedAt } : {}),
+      },
+      localVerification: {
+        state: descriptor ? (descriptor.outcome === "verified" && (!descriptor.expiresAt || descriptor.expiresAt > now) ? "verified" : descriptor.outcome === "verified" ? "expired" : descriptor.outcome) : "not-checked",
+        ...(descriptor ? { checkedAt: descriptor.checkedAt, verificationId: descriptor.id, ...(descriptor.contract?.fingerprint ? { fingerprint: descriptor.contract.fingerprint } : {}), ...(descriptor.failure ? { failure: descriptor.failure } : {}) } : {}),
+        ...(consistency ? { matchesRemoteReport: consistency.outcome === "verified" ? true : consistency.outcome === "failed" ? false : null, consistencyVerificationId: consistency.id } : {}),
+        note: "This installation's own check of the canonical URL.",
+      },
+      remoteVerification: remote ? { ...(remote.value as object), label: "reported by the originating network; recorded as its claim, not as verification here" } : null,
+      remoteAvailable: peer
+        ? { peerState: peer.state, enabled: peer.enabled, removed: peer.removed, ...(peer.lastSuccessAt ? { lastSuccessfulSync: peer.lastSuccessAt } : {}), ...(peer.lastAttemptAt ? { lastAttempt: peer.lastAttemptAt } : {}), note: "whether the peer answered its latest sync; an unreachable peer withdraws nothing" }
+        : { peerState: "unknown" },
+      evidence: {
+        provenance: prov ? { observationId: prov.observationId, observedAt: prov.observedAt, source: { kind: prov.source.kind, id: prov.source.id, ...(prov.source.originalId ? { url: prov.source.originalId } : {}) } } : null,
+        publisher: pub ? { observationId: pub.observationId, observedAt: pub.observedAt } : null,
+        localChecks: local.filter((v) => v.target?.endsWith(":descriptor") || v.target === "federation:declared-consistency").map((v) => ({ id: v.id, target: v.target, outcome: v.outcome, checkedAt: v.checkedAt })).slice(-5),
+        associations: associations.map((a) => ({ kind: a.kind, with: a.a === checked.resource.id ? a.b : a.a, strength: a.strength, basis: a.basis })),
+      },
+    };
   }
 
   async #fresh(): Promise<void> {
@@ -242,7 +327,8 @@ export class SearchApi {
     if (request === null || typeof request !== "object") throw new SearchError("INVALID_ARGUMENT", "request must be an object");
     if (request.types) for (const t of request.types) if (!(RESOURCE_TYPES as readonly string[]).includes(t)) throw new SearchError("INVALID_ARGUMENT", `unknown type "${t}"`, { allowed: RESOURCE_TYPES });
     await this.#fresh();
-    const r = this.reader.search(scopeKeys, request);
+    const federation = await this.#policy();
+    const r = this.reader.search(scopeKeys, { ...request, ...(federation ? { federation } : {}) });
     const st = this.reader.status();
     return {
       results: r.hits.map((h) => toResult(h, this.reader.now(), this.#staleMs)),
@@ -352,6 +438,7 @@ export class SearchApi {
         outgoing: view.relationships.outgoing.map(({ kind, to }) => ({ kind, id: to })),
         incoming: view.relationships.incoming.map(({ kind, from }) => ({ kind, id: from })),
       },
+      ...(await this.#federationOf(view, viewerOf(scopeKeys)).then((f) => (f ? { federation: f } : {}))),
       asOf: view.asOf,
     };
   }
@@ -547,6 +634,7 @@ export class SearchApi {
         ...(observations[0] ? { firstObservedAt: observations[0].observedAt } : {}),
         events: events.filter(inTime).map((e) => ({ kind: e.kind, from: e.from ?? null, to: e.to, at: e.at, reason: e.reason ?? null })),
       },
+      ...(await this.#federationOf(view, viewer).then((f) => (f ? { federation: f } : {}))),
       next: nextSteps({ kind, origin, name: appportName, version: facet.version, applicationId: appportProvider?.appportApplicationId as string | undefined, usable, reference: reference?.state, digest: sourced("appport.capabilityDigest")?.value as string | undefined, interfaces: d["interfaces"], active: view.resource.status === "active", native, display: d, providers: providerFacts }),
     };
   }
@@ -740,17 +828,20 @@ export function assuranceOf(input: {
   const relevant = verifiedVia === "own" || (!verifiedVia && input.own.length) ? input.own : (input.providers.find((p) => p.id === (verifiedVia ?? failedVia))?.targets ?? []);
   const observed = input.sourceKinds.some((k) => k === "crawler" || k === "directory" || k === "protocol-probe" || k === "search-provider");
   const asserted = input.declaredBy.some((k) => k.startsWith("publisher:"));
-  const state = verifiedVia && !(failedVia && failedVia === verifiedVia) ? "independently-verified" : observed ? "independently-observed" : asserted ? "publisher-asserted" : "unknown";
+  // Imported from a federation peer and not checked here: the peer's (and its publisher's) assertion only.
+  const peerAsserted = input.sourceKinds.includes("federation");
+  const state = verifiedVia && !(failedVia && failedVia === verifiedVia) ? "independently-verified" : observed ? "independently-observed" : asserted ? "publisher-asserted" : peerAsserted ? "peer-asserted" : "unknown";
   return {
     state,
     publisherAsserted: asserted,
+    peerAsserted,
     independentlyObserved: observed,
     independentlyVerified: verifiedVia ? { via: verifiedVia === "own" ? "own" : { provider: verifiedVia }, checks: relevant } : null,
     ...(failedVia ? { latestCheckFailed: { via: failedVia === "own" ? "own" : { provider: failedVia } } } : {}),
     stale: input.stale,
     conflicting: input.conflicts > 0 || input.labels.includes("declared-mismatch"),
     unavailable: input.availability === "unavailable",
-    unknown: !observed && !asserted && !verifiedVia,
+    unknown: !observed && !asserted && !verifiedVia && !peerAsserted,
     note: "Verified means Search retrieved the description and it held up when checked: not that the capability works, is safe, or that anyone may use it. Ownership verification says who controls the origin and is reported separately.",
   };
 }

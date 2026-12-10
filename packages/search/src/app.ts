@@ -5,9 +5,9 @@ import { fromJSONSchema } from "@appport/schema";
 import type { BrowserRuntime, InspectResult, PageCapture } from "@appport/search-browser";
 import { LedgerError, visibilityOfScope, type ResourceLedger } from "@appport/search-core";
 import { RANKING_BOUNDS, RANKING_SIGNALS, SearchError, viewerOf, type SearchApi } from "@appport/search-index";
-import { DOCUMENT_ADAPTERS, PublishingError, VerificationError, publishScopes, publisherSession, summarizeRun, type DiscoveryService, type PublicationService, type Seed, type VerificationService } from "@appport/search-ingest";
+import { DOCUMENT_ADAPTERS, FederationError, PublishingError, VerificationError, publishScopes, publisherSession, summarizeRun, type DiscoveryService, type FederationFeed, type FederationService, type PublicationService, type Seed, type VerificationService } from "@appport/search-ingest";
 import type { createServices } from "@appport/services";
-import { APPLICATION_ID, AuthorityError, OPERATOR_ID, PUBLISHER_KEY_PERMISSIONS, type Grant, type KeyManager, type Permission } from "./authority.js";
+import { APPLICATION_ID, AuthorityError, FEDERATION_KEY_PERMISSIONS, OPERATOR_ID, PUBLISHER_KEY_PERMISSIONS, type Grant, type KeyManager, type Permission } from "./authority.js";
 import type { SearchConfig } from "./config.js";
 import type { RateLimiter, UsageRecorder } from "./limits.js";
 import type { SearchProvider } from "./providers.js";
@@ -62,6 +62,9 @@ export interface AppDeps {
   ledger: ResourceLedger;
   publications: PublicationService;
   verification: VerificationService;
+  /** Federation: this installation's export feed and its configured peers. */
+  feed?: FederationFeed;
+  federation?: FederationService;
   keys: KeyManager;
   services: Services;
   browser?: BrowserRuntime | undefined;
@@ -102,6 +105,9 @@ const FILTERS = {
     inputFields: strings(),
     outputFields: strings(),
     observedSince: { type: "string", maxLength: 40 },
+    // "local" (recorded here) or "federated" (imported from a peer); and imports from given peers.
+    origin: { type: "array", items: { type: "string", enum: ["local", "federated"] }, maxItems: 2 },
+    peers: strings(),
   },
 };
 
@@ -122,6 +128,22 @@ function toAppPortError(e: unknown): AppPortError {
         return new AppPortError("search.CHALLENGE_FAILED", e.message, { details });
       case "UNAUTHENTICATED":
         return errors.unauthorized(e.message);
+    }
+  }
+  if (e instanceof FederationError) {
+    const details = (e.details ?? {}) as JsonValue;
+    switch (e.code) {
+      case "NOT_FOUND":
+        return errors.notFound(e.message);
+      case "FORBIDDEN":
+        return errors.forbidden(e.message);
+      case "CONFLICT":
+        return new AppPortError("CONFLICT", e.message, { details });
+      case "federation.CURSOR_EXPIRED":
+      case "federation.INVALID_CURSOR":
+        return new AppPortError(e.code, e.message, { details });
+      default:
+        return errors.invalidInput(e.message, details);
     }
   }
   if (e instanceof VerificationError) {
@@ -161,7 +183,7 @@ function toAppPortError(e: unknown): AppPortError {
 }
 
 /** Extension error codes and their HTTP statuses, for both REST and the AppPort HTTP binding. */
-export const ERROR_STATUS: Readonly<Record<string, number>> = { "search.CURSOR_STALE": 409, "search.UNAVAILABLE": 503, "search.BUDGET_EXHAUSTED": 429, "search.CHALLENGE_FAILED": 422 };
+export const ERROR_STATUS: Readonly<Record<string, number>> = { "federation.CURSOR_EXPIRED": 410, "federation.INVALID_CURSOR": 400, "search.CURSOR_STALE": 409, "search.UNAVAILABLE": 503, "search.BUDGET_EXHAUSTED": 429, "search.CHALLENGE_FAILED": 422 };
 
 function pageView(p: PageCapture, includeHtml: boolean) {
   const { renderedHtml, screenshot, ...rest } = p;
@@ -643,6 +665,71 @@ export function createSearchApplication(deps: AppDeps) {
       },
     ),
   );
+
+  // ------------------------------------------------------------------ federation
+  //
+  // Export: a federation key (search.federate only, public scope) reads this installation's
+  // public publication feed. Operator: peers, sync, review. Nothing here executes, delegates or
+  // grants anything; a peer's records are discovery claims recorded under the peer's network.
+  if (deps.feed && deps.federation) {
+    const feed = deps.feed;
+    const fed = deps.federation;
+    const federateCap = (name: string, description: string, input: ReturnType<typeof obj>, fn: (input: never) => Promise<unknown>) =>
+      defineCapability({ name, version: 1, description, effect: "observation", authorization: ["search.federate"], input, output: anyObject, handler: op(name, "search.federate", async (i) => ({ output: await fn(i as never) })) } as never);
+    const PEER = { type: "string", pattern: "^per_[a-f0-9]{16}$" };
+    const POLICY = {
+      type: "object",
+      additionalProperties: false,
+      properties: { newPublications: { type: "string", enum: ["ignore", "review", "automatic"] }, updates: { type: "string", enum: ["review", "automatic"] }, visible: { type: "boolean" }, requireLocalVerification: { type: "boolean" } },
+    };
+    capabilities.push(
+      federateCap("search.federation.info", "This network's identity, protocol versions and limits. Read-only.", obj({}), () => feed.info()),
+      federateCap(
+        "search.federation.changes",
+        "One page of this network's public publications, changed after the cursor (from the start without one), oldest first. Each record has a revision digest (equal revisions are the same record); withdrawn publications appear as tombstones. An expired cursor (federation.CURSOR_EXPIRED) means read again from the start.",
+        obj({ cursor: { type: "string", maxLength: 500 }, limit: { type: "integer", minimum: 1, maximum: 100 } }),
+        (i: { cursor?: string; limit?: number }) => feed.changes(i),
+      ),
+      federateCap("search.federation.publication", "One exported publication by id. Anything not in the public feed is not found.", obj({ id: { type: "string", minLength: 1, maxLength: 100 } }, ["id"]), (i: { id: string }) => feed.publication(i.id)),
+      adminCap("search.admin.federation.network", "Operator: this installation's network identity (give the id to a peer's operator out of band) and feed state.", obj({}), () => feed.info()),
+      adminCap("search.admin.federation.keys.create", "Operator: issue a federation key for a peer installation (search.federate only, public scope). The secret is shown once; give it to the peer's operator.", obj({ name: { type: "string", minLength: 1, maxLength: 100 } }, ["name"]), async (i: { name: string }) => {
+        const r = await deps.keys.create({ name: i.name, owner: `peer:${i.name.slice(0, 80)}`, permissions: [...FEDERATION_KEY_PERMISSIONS], scopes: ["public"] });
+        return { secret: r.secret, key: r.grant };
+      }),
+      adminCap(
+        "search.admin.peers.add",
+        "Operator: register a peer installation, pinned to the network id its operator gave you. Added disabled, with the least permissive policy unless given; the credential is the name of an environment variable, never the key.",
+        obj({ name: { type: "string", minLength: 1, maxLength: 100 }, baseUrl: { type: "string", minLength: 1, maxLength: 500 }, networkId: { type: "string", minLength: 1, maxLength: 80 }, credentialEnv: { type: "string", maxLength: 100 }, policy: POLICY, intervalMinutes: { type: "number", minimum: 1, maximum: 10080 }, enabled: { type: "boolean" } }, ["name", "baseUrl", "networkId"]),
+        async (i: { name: string; baseUrl: string; networkId: string; credentialEnv?: string; policy?: Record<string, unknown>; intervalMinutes?: number; enabled?: boolean }) => {
+          const p = await fed.addPeer({ name: i.name, baseUrl: i.baseUrl, networkId: i.networkId, ...(i.credentialEnv ? { credentialEnv: i.credentialEnv } : {}), ...(i.policy ? { policy: i.policy as never } : {}), ...(i.intervalMinutes ? { intervalMinutes: i.intervalMinutes } : {}) }, OPERATOR_ID);
+          return { peer: i.enabled ? await fed.setEnabled(p.id, true, OPERATOR_ID) : p };
+        },
+      ),
+      adminCap("search.admin.peers.list", "Operator: every peer with its policy, status, last sync and cursor state.", obj({}), async () => ({ peers: await fed.listPeers() })),
+      adminCap("search.admin.peers.get", "Operator: one peer, its configuration history and recent syncs.", obj({ id: PEER }, ["id"]), async (i: { id: string }) => ({ peer: await fed.getPeer(i.id), syncs: await fed.syncs(i.id, 10) })),
+      adminCap(
+        "search.admin.peers.update",
+        "Operator: enable or disable a peer, change its policy, interval, base URL or credential variable. The network id cannot change.",
+        obj({ id: PEER, enabled: { type: "boolean" }, policy: POLICY, baseUrl: { type: "string", maxLength: 500 }, credentialEnv: { type: ["string", "null"], maxLength: 100 }, intervalMinutes: { type: "number", minimum: 1, maximum: 10080 }, name: { type: "string", maxLength: 100 } }, ["id"]),
+        async (i: { id: string; enabled?: boolean; policy?: Record<string, unknown>; baseUrl?: string; credentialEnv?: string | null; intervalMinutes?: number; name?: string }) => {
+          const { id, enabled, ...rest } = i;
+          let peer = Object.keys(rest).length ? await fed.updatePeer(id, rest as never, OPERATOR_ID) : await fed.getPeer(id);
+          if (enabled !== undefined) peer = await fed.setEnabled(id, enabled, OPERATOR_ID);
+          return { peer };
+        },
+      ),
+      adminCap("search.admin.peers.sync", "Operator: sync a peer now (bounded pages; the cursor advances only after each page is recorded).", obj({ id: PEER }, ["id"]), async (i: { id: string }) => ({ sync: await fed.sync(i.id, "operator"), peer: await fed.getPeer(i.id) })),
+      adminCap("search.admin.peers.syncs", "Operator: a peer's sync history, newest first.", obj({ id: PEER, limit: { type: "integer", minimum: 1, maximum: 500 } }, ["id"]), async (i: { id: string; limit?: number }) => ({ syncs: await fed.syncs(i.id, i.limit ?? 50) })),
+      adminCap(
+        "search.admin.peers.imports",
+        "Operator: records received from peers: applied, pending-review, ignored or rejected (with the reason).",
+        obj({ id: { type: "string", maxLength: 40 }, status: { type: "string", enum: ["applied", "pending-review", "ignored", "rejected"] }, limit: { type: "integer", minimum: 1, maximum: 1000 } }),
+        async (i: { id?: string; status?: "applied" | "pending-review" | "ignored" | "rejected"; limit?: number }) => ({ imports: await fed.imports({ ...(i.id ? { peerId: i.id } : {}), ...(i.status ? { status: i.status } : {}), ...(i.limit ? { limit: i.limit } : {}) }) }),
+      ),
+      adminCap("search.admin.imports.review", "Operator: approve (record it) or reject a record held for review.", obj({ id: { type: "string", pattern: "^imp_[a-f0-9]{24}$" }, decision: { type: "string", enum: ["approve", "reject"] }, reason: { type: "string", maxLength: 300 } }, ["id", "decision"]), (i: { id: string; decision: "approve" | "reject"; reason?: string }) => fed.review(i.id, i.decision, OPERATOR_ID, i.reason)),
+      adminCap("search.admin.peers.remove", "Operator: stop federating with a peer. Its configuration, history and the provenance of everything it introduced are kept; its imports are withheld from search.", obj({ id: PEER, reason: { type: "string", maxLength: 300 } }, ["id"]), (i: { id: string; reason?: string }) => fed.removePeer(i.id, OPERATOR_ID, i.reason)),
+    );
+  }
 
   if (deps.browser) {
     const browser = deps.browser;

@@ -55,6 +55,18 @@ export interface QueryFilters {
   outputFields?: string[];
   /** Resources observed at or after this time (ISO-8601). Older ones are stale for this query. */
   observedSince?: string;
+  /** "local": recorded by this installation; "federated": imported from a federation peer. */
+  origin?: string[];
+  /** Imports from these peers only (peer ids). */
+  peers?: string[];
+}
+
+/** Per-peer visibility, decided by this installation's operator. Applied to every query. */
+export interface FederationReadPolicy {
+  /** Peers whose imports never appear in results (not visible, or removed). */
+  hidden: ReadonlySet<string>;
+  /** Peers whose imports appear only once this installation verified them itself. */
+  requireVerified: ReadonlySet<string>;
 }
 
 const VERIFIED_LABELS = new Set(["ownership-verified", "endpoint-verified", "protocol-verified", "capability-verified", "independently-corroborated"]);
@@ -136,6 +148,8 @@ export interface QueryRequest {
   filters?: QueryFilters;
   limit?: number;
   cursor?: string;
+  /** Set by the host from the operator's peer configuration, never from a request. */
+  federation?: FederationReadPolicy;
 }
 
 export interface Hit {
@@ -300,12 +314,16 @@ export class IndexReader {
     const inputFields = strArr(f.inputFields, "filters.inputFields")?.map((x) => x.toLowerCase());
     const outputFields = strArr(f.outputFields, "filters.outputFields")?.map((x) => x.toLowerCase());
     if (f.observedSince !== undefined && (typeof f.observedSince !== "string" || Number.isNaN(Date.parse(f.observedSince)))) throw new SearchError("INVALID_ARGUMENT", "filters.observedSince must be an ISO-8601 timestamp");
+    const origin = strArr(f.origin, "filters.origin");
+    if (origin && origin.some((o) => o !== "local" && o !== "federated")) throw new SearchError("INVALID_ARGUMENT", 'filters.origin must contain "local" or "federated"');
+    const peers = strArr(f.peers, "filters.peers");
+    const fed = request.federation;
     const observedSince = f.observedSince !== undefined ? new Date(f.observedSince).toISOString() : undefined;
     const limit = request.limit ?? 10;
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new SearchError("INVALID_ARGUMENT", `limit must be an integer from 1 to ${MAX_LIMIT}`);
 
     const terms = [...new Set(tokenize(q))];
-    const fingerprint = createHash("sha256").update(JSON.stringify({ terms, types, f: { statuses, protocols, networks, labels, sourceKinds, availability, pc: f.publisherClaimed, ra: f.requiresAuth, effects, accepts, returns, capabilityKinds, providers, inputFields, outputFields, observedSince }, scopes: [...scopeKeys].sort() })).digest("hex").slice(0, 16);
+    const fingerprint = createHash("sha256").update(JSON.stringify({ terms, types, f: { statuses, protocols, networks, labels, sourceKinds, availability, pc: f.publisherClaimed, ra: f.requiresAuth, effects, accepts, returns, capabilityKinds, providers, inputFields, outputFields, observedSince, origin, peers }, scopes: [...scopeKeys].sort() })).digest("hex").slice(0, 16);
     let offset = 0;
     if (request.cursor !== undefined) {
       let c: { g: number; f: string; o: number };
@@ -334,6 +352,8 @@ export class IndexReader {
     const docOf = (id: string) => parts.find((p) => p.docs.has(id))?.docs.get(id);
     const fields = (have: readonly { name: string }[] | undefined, want: string[]) => want.every((w) => (have ?? []).some((f) => f.name.toLowerCase() === w));
     const media = (have: readonly string[] | undefined, want: string[]) => (have ?? []).some((m) => want.some((w) => m.toLowerCase() === w || m.toLowerCase().startsWith(`${w};`)));
+    // Checked by this installation: the resource itself, or (a capability) the resource exposing it.
+    const verifiedHere = (d: StoredDoc, eff: string[]) => eff.includes("protocol-verified") || d.providers.some((p) => { const x = docOf(p.id); return !!x && effectiveLabels(x, now).labels.includes("protocol-verified"); });
     const pass = (d: StoredDoc, eff: string[]) =>
       statuses.includes(d.status) &&
       (!types || types.includes(d.type)) &&
@@ -351,7 +371,11 @@ export class IndexReader {
       (!observedSince || (d.lastObservedAt !== undefined && d.lastObservedAt >= observedSince)) &&
       (!sourceKinds || d.sourceKinds.some((s) => sourceKinds.includes(s))) &&
       (!availability || availability.includes(d.availability)) &&
-      (f.publisherClaimed === undefined || d.publisherClaimed === f.publisherClaimed);
+      (f.publisherClaimed === undefined || d.publisherClaimed === f.publisherClaimed) &&
+      (!origin || origin.includes(d.federation ? "federated" : "local")) &&
+      (!peers || (!!d.federation && peers.includes(d.federation.peerId))) &&
+      // The operator's peer policy: hidden peers never show; some need a local check first.
+      (!d.federation || !fed || (!fed.hidden.has(d.federation.peerId) && (!fed.requireVerified.has(d.federation.peerId) || verifiedHere(d, eff))));
 
     const k1 = 1.2;
     const b = 0.75;
