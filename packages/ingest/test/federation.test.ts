@@ -404,3 +404,28 @@ test("export: drafts, organization publications and never-public ids do not leak
   await assert.rejects(feed.changes({ cursor: next.cursor }), (e: { code?: string }) => e.code === "federation.CURSOR_EXPIRED");
   assert.equal((await feed.changes({ limit: 1000 })).records.length, 1, "bounded, and readable again from the start");
 });
+
+test("backlog: a sync bounded by its page limit leaves the peer due at once; worker passes drain it, then the interval applies", async () => {
+  const t = setup();
+  const fed = new FederationService({ ledger: t.ledger, retriever: t.retriever, env: () => "good-key", limits: { maxPagesPerSync: 2 } });
+  const p0 = await fed.addPeer({ name: "A", baseUrl: base("peer.test"), networkId: NET, credentialEnv: "PEER_KEY", policy: { newPublications: "automatic", updates: "automatic", visible: true } }, "op");
+  await fed.setEnabled(p0.id, true, "op");
+  serve(Array.from({ length: 5 }, (_, i) => [rec(`bk${i}a`), rec(`bk${i}b`)]));
+  const first = await fed.sync(p0.id);
+  assert.equal(first.pages, 2);
+  assert.equal(first.more, true);
+  assert.ok(Date.parse((await fed.getPeer(p0.id)).dueAt!) <= Date.now(), "due again at once");
+  // Each worker pass is bounded (2 pages); passes continue until the feed is drained.
+  let passes = 0;
+  while ((await fed.imports()).length < 10 && passes < 10) {
+    const out = await fed.tick();
+    assert.equal(out.scanned, true);
+    passes++;
+  }
+  assert.equal((await fed.imports()).length, 10);
+  assert.equal(passes, 2);
+  const last = (await fed.syncs(p0.id, 1))[0]!;
+  assert.equal(last.more, undefined, "the last page was read");
+  assert.ok(Date.parse((await fed.getPeer(p0.id)).dueAt!) > Date.now() + 10 * 60_000, "then the normal interval");
+  assert.equal((await fed.tick()).scanned, false, "and the idle pass reads nothing");
+});

@@ -15,6 +15,7 @@ records, who can create it and what it does **not** mean.
 | AppPort reference verification | Search's discovery (AppPort adapter, Slice 5) | `verifications`, targets `appport/1` and `appport/1:capability-reference` | AppPort's own discovery check passed | Any grant |
 | Availability | Retrieval results and descriptor checks | `retrieval` statements; descriptor results | Search could or could not reach the description | Withdrawal (only a publisher or operator retires) |
 | Association | Search's verifier | `associations` (`same-contract`, `shares-endpoint`) with status and history | Two resources share an exact contract or an endpoint | That they are the same resource; nothing is merged |
+| Peer statement (Slice 9) | A federated peer: another Search installation, pulled by this one | Observations whose source is `federation:<peer>` on an import resource (`federation-ref` identifier): description claims, `federation.provenance`, `federation.publisher`, `federation.remoteVerification` | The originating network says it recorded this, who published it there, and what it checked | Anything verified here; ownership here; any grant. Never a `verifications` record |
 | Duplicate candidate | Ledger, from shared weak identifiers | `duplicate_candidates` | Worth a human look | Anything more |
 
 ## Verification record fields
@@ -48,6 +49,7 @@ Capability views carry `assurance`:
 | `independently-verified` | A check of its own description, or its provider's, passed and is current |
 | `independently-observed` | Search recorded it itself (crawler, directory, probe), but no check has passed |
 | `publisher-asserted` | Only a registered publisher's document states it |
+| `peer-asserted` | Only a federated peer states it (Slice 9); `assurance.peerAsserted` is set whenever a peer contributed |
 | `unknown` | Nothing is recorded beyond identity |
 
 The flags `stale`, `conflicting`, `unavailable` and `latestCheckFailed` are reported alongside
@@ -60,7 +62,38 @@ the state, never folded into it.
 | Search's crawler and verifier | Record observations and protocol verifications | Grant, invoke, or send credentials |
 | Publisher (publisher key) | Submit claims for its own publications; complete ownership challenges; request a check of its own resources | Write, edit or remove verification records; suppress failures; affect ranking through ownership |
 | Operator (admin key) | Request any visible check; suspend publications | Write verification evidence directly through any API |
+| Federated peer (federation key held by the *receiver*) | Serve its own public publications to installations it gave a key to | Write anything on the receiver; attach to, claim or modify a local resource, publisher, registration or another peer's import; create verification records; retire local resources; change any peer configuration; make anything invocable |
 | Reader | Read what its key's scopes can see | See private resources of other scopes (`404`) |
+
+## Identity authority (Slice 9 prerequisite)
+
+An observation from untrusted content carries an `authority`:
+- the origin it was actually retrieved from (the final origin after redirects);
+- the publisher whose ownership was proven;
+- or the network a federated record came from.
+
+Only identifiers within that authority resolve to or claim a resource. Every other
+identifier is kept as `declaredIdentifiers`: visible as provenance, never identity.
+Authority-asserting relationships (`published_by`, `belongs_to`, `implements`, `exposes`)
+never reach outside the authority.
+
+Publication, verification and federation retrievals refuse cross-origin redirects.
+
+Before this rule, a document could attach itself to an existing resource just by declaring
+that resource's URL. `packages/ingest/test/identity-authority.test.ts` shows the attacks
+succeeding on Slice 8 and failing now.
+
+## Federated evidence (Slice 9)
+
+For an import, the receiver reports two views side by side and never merges them:
+
+- **Remote** (`federation.remoteVerification`): what the originating network says it checked.
+  It is shown with that network's name, and it is labelled as that network's claim.
+- **Local** (`localVerification`): this installation's own descriptor check of the canonical
+  URL, plus `federation:declared-consistency`. The consistency result says whether what the
+  peer described matches what was retrieved. A mismatch is labelled `declared-mismatch`.
+
+Ranking and `requireLocalVerification` use only the local view.
 
 ## Ranking
 

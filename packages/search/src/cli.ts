@@ -53,6 +53,7 @@ Federation (operator; exchanges discovery with explicitly registered peers, neve
   federation info [--json]  This installation's network id and name: give the id to a peer's operator
   federation key create --name <peer> [--json]
                             A key for a peer installation: search.federate only, public scope. Shown once.
+  federation reset-feed     Start a new feed epoch (after a restore): peers' cursors expire and they re-read
   peer add --name <n> --url <peer-base-url> --network-id <net_...> [--credential-env <VAR>]
            [--new ignore|review|automatic] [--updates review|automatic] [--visible true|false]
            [--require-verification true|false] [--interval <minutes>] [--enable] [--json]
@@ -549,7 +550,12 @@ async function federationCommand(command: "federation" | "peer", args: string[],
           }
           return 0;
         }
-        err("usage: federation info | federation key create --name <peer>");
+        if (sub === "reset-feed") {
+          const epoch = await rt.feed.resetEpoch();
+          out(`New feed epoch ${epoch}: every peer's cursor is now expired; peers re-read this installation's feed from the start (records are matched by revision, so nothing is duplicated).`);
+          return 0;
+        }
+        err("usage: federation info | federation key create --name <peer> | federation reset-feed");
         return 2;
       }
       switch (sub) {

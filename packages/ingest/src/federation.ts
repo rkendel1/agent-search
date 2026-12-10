@@ -511,6 +511,8 @@ export interface SyncRecord {
   pages: number;
   counts: { received: number; applied: number; unchanged: number; held: number; ignored: number; rejected: number; lifecycle: number };
   cursorReset?: string;
+  /** Stopped at the page bound with more pages to read; the peer is due again at once. */
+  more?: boolean;
   error?: { state: PeerState; detail: string };
 }
 
@@ -885,6 +887,7 @@ export class FederationService {
             cursor = body["cursor"];
             await this.#saveCursor(peerId, cursor);
             if (!body["hasMore"] || !advanced) break;
+            if (page === this.limits.maxPagesPerSync - 1) sync.more = true;
           }
         }
       }
@@ -903,7 +906,9 @@ export class FederationService {
     for (let attempt = 0; attempt < 5; attempt++) {
       const fresh = await this.#load(peerId);
       const failures = failed ? fresh.status.consecutiveFailures + 1 : 0;
-      const delay = failed ? backoff(this.limits, failures) : fresh.intervalMs;
+      // A sync that stopped at its page bound with more to read is due again at once: the next
+      // worker pass continues (each pass stays bounded) instead of waiting a full interval.
+      const delay = failed ? backoff(this.limits, failures) : sync.more ? 0 : fresh.intervalMs;
       try {
         await this.#save(fresh, {
           ...(peer.networkName ? { networkName: peer.networkName } : {}),

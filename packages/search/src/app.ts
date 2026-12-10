@@ -847,7 +847,10 @@ export async function identify(
   } catch {
     sameOrigin = false;
   }
-  const originAllowed = !origin || auth.grant.origins.includes(origin) || (!!auth.grant.publisherId && sameOrigin);
+  // An operator key may likewise be used from /ui/federation, for the peer and import routes only
+  // (the server sets the marker from the matched route; key issuing and other admin routes are excluded).
+  const operatorPage = sameOrigin && h["x-appport-search-operator-page"] === "1" && auth.grant.permissions.includes("search.admin");
+  const originAllowed = !origin || auth.grant.origins.includes(origin) || (!!auth.grant.publisherId && sameOrigin) || operatorPage;
   const sessionId = `ses_${crypto.randomUUID()}`;
   principals.set(sessionId, auth);
   const principal: Principal = { id: auth.grant.id, type: "application", displayName: auth.grant.name, attributes: { owner: auth.grant.owner, keyPrefix: auth.grant.keyPrefix } };

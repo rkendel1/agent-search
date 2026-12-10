@@ -27,7 +27,12 @@ interface Route {
   pattern: RegExp;
   capability: string;
   input: (match: RegExpExecArray, url: URL, body: unknown) => unknown;
+  /** Used by this instance's federation page (/ui/federation): an operator key may be sent from this instance's own origin. */
+  operatorPage?: true;
 }
+
+/** Set only by the server, from the matched route; any value a client sends is dropped. */
+export const OPERATOR_PAGE_HEADER = "x-appport-search-operator-page";
 
 const qp = (url: URL, name: string): string | undefined => url.searchParams.get(name) ?? undefined;
 const qint = (url: URL, name: string): number | undefined => (url.searchParams.has(name) ? Number(url.searchParams.get(name)) : undefined);
@@ -101,18 +106,18 @@ export const ROUTES: Route[] = [
   { method: "GET", pattern: /^\/v1\/federation\/changes$/, capability: "search.federation.changes", input: (_m, u) => ({ ...(qp(u, "cursor") ? { cursor: qp(u, "cursor") } : {}), ...(qint(u, "limit") !== undefined ? { limit: qint(u, "limit") } : {}) }) },
   { method: "GET", pattern: /^\/v1\/federation\/publications\/([^/]+)$/, capability: "search.federation.publication", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
   // Federation operator.
-  { method: "GET", pattern: /^\/v1\/admin\/federation$/, capability: "search.admin.federation.network", input: () => ({}) },
+  { method: "GET", pattern: /^\/v1\/admin\/federation$/, capability: "search.admin.federation.network", input: () => ({}), operatorPage: true },
   { method: "POST", pattern: /^\/v1\/admin\/federation\/keys$/, capability: "search.admin.federation.keys.create", input: (_m, _u, b) => b ?? {} },
-  { method: "GET", pattern: /^\/v1\/admin\/peers$/, capability: "search.admin.peers.list", input: () => ({}) },
-  { method: "POST", pattern: /^\/v1\/admin\/peers$/, capability: "search.admin.peers.add", input: (_m, _u, b) => b ?? {} },
-  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)$/, capability: "search.admin.peers.get", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
-  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)$/, capability: "search.admin.peers.update", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
-  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)\/sync$/, capability: "search.admin.peers.sync", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
-  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)\/syncs$/, capability: "search.admin.peers.syncs", input: (m, u) => ({ id: decodeURIComponent(m[1]!), ...(qint(u, "limit") !== undefined ? { limit: qint(u, "limit") } : {}) }) },
-  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)\/imports$/, capability: "search.admin.peers.imports", input: (m, u) => ({ id: decodeURIComponent(m[1]!), ...(qp(u, "status") ? { status: qp(u, "status") } : {}) }) },
-  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)\/remove$/, capability: "search.admin.peers.remove", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
-  { method: "GET", pattern: /^\/v1\/admin\/imports$/, capability: "search.admin.peers.imports", input: (_m, u) => ({ ...(qp(u, "status") ? { status: qp(u, "status") } : {}) }) },
-  { method: "POST", pattern: /^\/v1\/admin\/imports\/([^/]+)\/review$/, capability: "search.admin.imports.review", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
+  { method: "GET", pattern: /^\/v1\/admin\/peers$/, capability: "search.admin.peers.list", input: () => ({}), operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/peers$/, capability: "search.admin.peers.add", input: (_m, _u, b) => b ?? {}, operatorPage: true },
+  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)$/, capability: "search.admin.peers.get", input: (m) => ({ id: decodeURIComponent(m[1]!) }), operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)$/, capability: "search.admin.peers.update", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }), operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)\/sync$/, capability: "search.admin.peers.sync", input: (m) => ({ id: decodeURIComponent(m[1]!) }), operatorPage: true },
+  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)\/syncs$/, capability: "search.admin.peers.syncs", input: (m, u) => ({ id: decodeURIComponent(m[1]!), ...(qint(u, "limit") !== undefined ? { limit: qint(u, "limit") } : {}) }), operatorPage: true },
+  { method: "GET", pattern: /^\/v1\/admin\/peers\/([^/]+)\/imports$/, capability: "search.admin.peers.imports", input: (m, u) => ({ id: decodeURIComponent(m[1]!), ...(qp(u, "status") ? { status: qp(u, "status") } : {}) }), operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/peers\/([^/]+)\/remove$/, capability: "search.admin.peers.remove", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }), operatorPage: true },
+  { method: "GET", pattern: /^\/v1\/admin\/imports$/, capability: "search.admin.peers.imports", input: (_m, u) => ({ ...(qp(u, "status") ? { status: qp(u, "status") } : {}) }), operatorPage: true },
+  { method: "POST", pattern: /^\/v1\/admin\/imports\/([^/]+)\/review$/, capability: "search.admin.imports.review", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }), operatorPage: true },
   // Operator.
   { method: "POST", pattern: /^\/v1\/admin\/publishers$/, capability: "search.admin.publishers.create", input: (_m, _u, b) => b ?? {} },
   { method: "GET", pattern: /^\/v1\/admin\/publications$/, capability: "search.admin.publishers.list", input: () => ({}) },
@@ -160,6 +165,7 @@ async function readBody(req: IncomingMessage, max: number): Promise<string> {
 function headerRecord(req: IncomingMessage): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(req.headers)) out[k] = Array.isArray(v) ? v.join(", ") : v;
+  delete out[OPERATOR_PAGE_HEADER];
   return out;
 }
 
@@ -247,15 +253,16 @@ export async function startHttp(rt: SearchRuntime, options: { port?: number; hos
         res.end(uiFile("index.html"));
         return;
       }
-      if (req.method === "GET" && (url.pathname === "/ui/publisher" || url.pathname === "/ui/publisher.js")) {
-        const page = url.pathname === "/ui/publisher";
+      if (req.method === "GET" && (url.pathname === "/ui/publisher" || url.pathname === "/ui/publisher.js" || url.pathname === "/ui/federation" || url.pathname === "/ui/federation.js")) {
+        const name = url.pathname.startsWith("/ui/publisher") ? "publisher" : "federation";
+        const page = !url.pathname.endsWith(".js");
         res.writeHead(200, {
           "content-type": page ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8",
           "cache-control": "no-cache",
           "x-content-type-options": "nosniff",
           ...(page ? { "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'none'", "referrer-policy": "no-referrer" } : {}),
         });
-        res.end(uiFile(page ? "publisher.html" : "publisher.js"));
+        res.end(uiFile(page ? `${name}.html` : `${name}.js`));
         return;
       }
       if (req.method === "GET" && url.pathname === "/ui/demo.js") {
@@ -291,7 +298,7 @@ export async function startHttp(rt: SearchRuntime, options: { port?: number; hos
           }
         }
       }
-      const identity = await appport.identify({ transport: "http", headers: headerRecord(req), ...(req.headers.origin ? { origin: req.headers.origin } : {}) });
+      const identity = await appport.identify({ transport: "http", headers: { ...headerRecord(req), ...(route.operatorPage ? { [OPERATOR_PAGE_HEADER]: "1" } : {}) }, ...(req.headers.origin ? { origin: req.headers.origin } : {}) });
       const response = (await appport.handleUnary(
         { protocol: "appport/1", type: "request", requestId: `rest_${randomUUID()}`, capability: { name: route.capability, version: 1 }, input: route.input(match, url, body) },
         { identity, transport: "http" },

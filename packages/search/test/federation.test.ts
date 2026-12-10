@@ -476,6 +476,29 @@ test("15: A cannot modify B: no write path, no configuration change, nothing loc
   assert.ok(!JSON.stringify(feed).includes(aNet));
 });
 
+test("browser: an operator key works from B's own /ui/federation page on peer routes only", async () => {
+  const host = new URL(httpB.url).host;
+  const send = (method: "GET" | "POST", path: string, origin: string, extra: Record<string, string> = {}, body?: unknown) =>
+    fetch(`${httpB.url}${path}`, { method, headers: { authorization: `Bearer ${bAdmin}`, origin, ...extra, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+  const page = await fetch(`${httpB.url}/ui/federation`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+  assert.equal((await fetch(`${httpB.url}/ui/federation.js`)).status, 200);
+  // Same origin, peer and import routes: allowed.
+  assert.equal((await send("GET", "/v1/admin/peers", `http://${host}`)).status, 200);
+  assert.equal((await send("POST", `/v1/admin/peers/${peerId}`, `http://${host}`, {}, { intervalMinutes: 15 })).status, 200);
+  // Another origin: refused, also with the marker header a client tries to set itself.
+  assert.equal((await send("GET", "/v1/admin/peers", "https://evil.test")).status, 403);
+  assert.equal((await send("GET", "/v1/admin/peers", "https://evil.test", { "x-appport-search-operator-page": "1" })).status, 403);
+  // Same origin, other admin routes (issuing keys, publishers): refused, marker header or not.
+  for (const extra of [{}, { "x-appport-search-operator-page": "1" }] as Record<string, string>[]) {
+    assert.equal((await send("POST", "/v1/admin/federation/keys", `http://${host}`, extra, { name: "x" })).status, 403);
+    assert.equal((await send("POST", "/v1/admin/publishers", `http://${host}`, extra, { name: "x" })).status, 403);
+  }
+  // A non-operator key gets nothing from the exception.
+  assert.equal((await fetch(`${httpB.url}/v1/admin/peers`, { headers: { authorization: `Bearer ${bReader}`, origin: `http://${host}` } })).status, 403);
+});
+
 test("restart: B's peers, cursor, imports and history survive a restart of B", async () => {
   const before = (await B("GET", `/v1/admin/peers/${peerId}`, bAdmin)).peer;
   await httpB.close();

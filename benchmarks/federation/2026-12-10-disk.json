@@ -1,0 +1,86 @@
+{
+  "store": "disk",
+  "node": "v24.22.3",
+  "noop": {
+    "medianMs": 8,
+    "requests": 2
+  },
+  "small": {
+    "records": 10,
+    "ms": 79.3,
+    "perRecordMs": 7.93
+  },
+  "idle": {
+    "medianMs": 0.028,
+    "maxMs": 0.141
+  },
+  "large": {
+    "records": 1000,
+    "pageSize": 100,
+    "pagesPerSync": 5,
+    "workerPasses": 2,
+    "passMs": [
+      2711,
+      2743
+    ],
+    "totalMs": 5456,
+    "perRecordMs": 5.46,
+    "syncs": [
+      {
+        "pages": 5,
+        "applied": 500,
+        "more": true
+      },
+      {
+        "pages": 5,
+        "applied": 500,
+        "more": false
+      }
+    ],
+    "reread": {
+      "syncs": 3,
+      "totalMs": 95,
+      "perRecordMs": 0.09,
+      "perSync": [
+        {
+          "ms": 32,
+          "pages": 4,
+          "unchanged": 400,
+          "applied": 0,
+          "cursorReset": "the peer expired the cursor"
+        },
+        {
+          "ms": 52,
+          "pages": 5,
+          "unchanged": 500,
+          "applied": 0
+        },
+        {
+          "ms": 11,
+          "pages": 1,
+          "unchanged": 100,
+          "applied": 0
+        }
+      ]
+    }
+  },
+  "mixed": {
+    "peers": 6,
+    "passMs": 562,
+    "synced": 6,
+    "states": {
+      "ok0.test": "ok",
+      "ok1.test": "ok",
+      "ok2.test": "ok",
+      "ok3.test": "ok",
+      "busy.test": "unavailable",
+      "down.test": "unavailable"
+    },
+    "backoffMinutes": {
+      "busy.test": 1,
+      "down.test": 1
+    },
+    "nextPassMs": 0.1,
+    "nextPassScanned": false
+  }
+}
