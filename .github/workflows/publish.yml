@@ -1,0 +1,31 @@
+name: publish
+# Manual only: publishing is an explicit, approved act, never a side effect of a push.
+# Needs the repository secret NPM_TOKEN (an npm automation or granular token with publish rights
+# for the @appport scope). The "npm-publish" environment can be given required reviewers in
+# Settings → Environments, so every run waits for an approval.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (build, validate and pack, upload nothing)"
+        type: boolean
+        default: true
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      # Every gate: typecheck and build, all tests, browser tests, contract tests, pack and install
+      # smoke test, two-installation federation. Fails the job on any failed or skipped gate.
+      - run: npm run release:check
+      - name: Publish
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm run publish:packages -- ${{ inputs.dry_run && '--dry-run' || '' }}

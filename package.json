@@ -15,9 +15,13 @@
   "scripts": {
     "build": "npm run build --workspaces",
     "test": "npm test --workspaces",
-    "test:live": "npm run test:live -w @appport/search-ingest"
+    "test:live": "npm run test:live -w @appport/search-ingest",
+    "publish:packages": "node scripts/publish-packages.mjs",
+    "release:check": "node scripts/release-check.mjs",
+    "pack:smoke": "node scripts/pack-smoke.mjs"
   },
   "engines": {
     "node": ">=24"
-  }
+  },
+  "version": "0.1.0"
 }

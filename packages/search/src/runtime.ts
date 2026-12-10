@@ -135,7 +135,7 @@ export class SearchRuntime {
     this.publishing = new PublishingService({ ledger: this.ledger, services: this.services as never, retriever: this.retriever, ...(options.now ? { now: options.now } : {}) });
     const loopbackOrigins = new Set(config.devLoopbackPorts.flatMap((p) => [`http://127.0.0.1:${p}`, `http://localhost:${p}`, `http://[::1]:${p}`]));
     this.verification = new VerificationService({ ledger: this.ledger, discovery: this.discovery, ...(options.now ? { now: options.now } : {}), ...(options.verificationLimits ? { limits: options.verificationLimits } : {}) });
-    this.feed = new FederationFeed({ ledger: this.ledger, custody: config.storage === "memory" ? new MemoryKeyCustody() : new FileKeyCustody(join(config.dataDir, "federation-keys.json")), ...(options.now ? { now: options.now } : {}), ...(options.federationLimits ? { limits: options.federationLimits } : {}), ...(config.networkName ? { networkName: config.networkName } : {}) });
+    this.feed = new FederationFeed({ ledger: this.ledger, custody: config.storage === "memory" ? new MemoryKeyCustody() : new FileKeyCustody(config.federationKeyFile ?? join(config.dataDir, "federation-keys.json")), ...(options.now ? { now: options.now } : {}), ...(options.federationLimits ? { limits: options.federationLimits } : {}), ...(config.networkName ? { networkName: config.networkName } : {}) });
     this.federation = new FederationService({
       ledger: this.ledger,
       retriever: this.retriever,
@@ -221,6 +221,12 @@ export class SearchRuntime {
       checks["index"] = state && state.activeGen > 0 ? { ok: true, detail: `generation ${state.activeGen}` } : { ok: false, detail: state?.rebuild?.state === "building" ? "initial build in progress" : "not built yet (the worker builds it)" };
     } catch (e) {
       checks["storage"] = { ok: false, detail: (e as Error).message.slice(0, 200) };
+    }
+    if (checks["storage"]?.ok) {
+      // Signing: "not-created" is fine (the key is made on first federation use); anything else
+      // but "available" means this process cannot sign for its network.
+      const st = await this.feed.signingState().catch((e: Error) => ({ state: "unavailable", detail: e.message }));
+      checks["signing"] = st.state === "available" || st.state === "not-created" ? { ok: true, detail: st.state } : { ok: false, detail: `${st.state}: ${(st.detail ?? "").slice(0, 300)}` };
     }
     const w = await this.workerStatus().catch(() => ({ healthy: false, workers: [] }));
     checks["worker"] = w.healthy ? { ok: true } : { ok: false, detail: "no worker heartbeat in the last 30 s" };

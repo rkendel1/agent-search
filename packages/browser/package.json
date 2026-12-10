@@ -1,7 +1,6 @@
 {
   "name": "@appport/search-browser",
   "version": "0.1.0",
-  "private": true,
   "description": "AppPort Search browser runtime: renders JavaScript pages in an isolated headless browser whose every request is answered by the Search retriever, under bounded, read-only interaction.",
   "license": "Apache-2.0",
   "type": "module",
@@ -29,5 +28,17 @@
   },
   "engines": {
     "node": ">=24"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rkendel1/agent-search.git",
+    "directory": "packages/browser"
+  },
+  "homepage": "https://github.com/rkendel1/agent-search#readme",
+  "bugs": {
+    "url": "https://github.com/rkendel1/agent-search/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

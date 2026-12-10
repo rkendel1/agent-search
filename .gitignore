@@ -4,3 +4,7 @@ dist/
 *.tgz
 .appport-search/
 .env
+.env.local
+.env.*
+!.env.example
+*.tsbuildinfo

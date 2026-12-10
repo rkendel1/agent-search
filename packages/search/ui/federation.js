@@ -172,6 +172,8 @@
       r[1].peers.forEach(function (p) { peers.appendChild(renderPeer(p)); });
       list("review", r[2].imports, "Nothing held for review.", true);
       list("rejected", r[3].imports, "No rejected records.", false);
+      // A render counter, so automated tests can wait for a re-render instead of guessing.
+      document.body.setAttribute("data-renders", String(Number(document.body.getAttribute("data-renders") || 0) + 1));
     }, function (e) { msg(e.message); });
   }
 

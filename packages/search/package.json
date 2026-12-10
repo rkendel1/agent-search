@@ -1,7 +1,6 @@
 {
   "name": "@appport/search",
   "version": "0.1.0",
-  "private": true,
   "description": "AppPort Search: a standalone, self-hosted search service over an authoritative resource ledger. REST and AppPort APIs, API keys, a durable worker, an optional isolated browser, a TypeScript client and a drop-in search UI.",
   "license": "Apache-2.0",
   "type": "module",
@@ -56,5 +55,17 @@
   },
   "engines": {
     "node": ">=24"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rkendel1/agent-search.git",
+    "directory": "packages/search"
+  },
+  "homepage": "https://github.com/rkendel1/agent-search#readme",
+  "bugs": {
+    "url": "https://github.com/rkendel1/agent-search/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

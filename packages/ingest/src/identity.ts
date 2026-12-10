@@ -224,15 +224,37 @@ export function checkIdentityDocument(raw: unknown, networkId: string, limits = 
 
 // ------------------------------------------------------------------ private key custody
 
+/** Why custody cannot be used. Each maps to one operator action (docs/operations/keys.md). */
+export type KeyCustodyProblem = "foreign" | "unreadable" | "insecure" | "corrupt";
+
+export class KeyCustodyError extends Error {
+  constructor(readonly problem: KeyCustodyProblem, message: string) {
+    super(message);
+    this.name = "KeyCustodyError";
+  }
+}
+
 /**
  * Where private signing keys live. Host-implemented, like AppPort's SecretCustody: never a FeltDB
  * field, never a publication record, never returned by any API. `get` hands the key object to the
  * signer in-process only.
+ *
+ * Contract (any implementation, file, KMS or HSM, must keep it):
+ * - custody belongs to exactly one network. `claim` binds unbound custody and refuses custody
+ *   bound to another network (KeyCustodyError "foreign"); every other call may assume a claim;
+ * - `get` returns null for a kid it does not hold and throws KeyCustodyError when it cannot tell;
+ * - `put` is durable and atomic when it returns; `remove` deletes one kid it holds;
+ * - nothing returns or logs private key material.
  */
 export interface KeyCustody {
   readonly kind: "memory" | "file";
+  /** Where the keys are, for diagnostics (a path, never key material). */
+  readonly location: string;
+  claim(networkId: string): Promise<void>;
   get(kid: string): Promise<KeyObject | null>;
   put(kid: string, privateKey: KeyObject): Promise<void>;
+  /** Remove a key that was never published (a lost first-key race). */
+  remove(kid: string): Promise<void>;
   /** Kids held (no key material). */
   list(): Promise<string[]>;
 }
@@ -240,12 +262,21 @@ export interface KeyCustody {
 /** In-memory custody: keys are lost when the process exits (memory storage, tests). */
 export class MemoryKeyCustody implements KeyCustody {
   readonly kind = "memory" as const;
+  readonly location = "process memory";
   readonly #keys = new Map<string, KeyObject>();
+  #network: string | null = null;
+  async claim(networkId: string) {
+    if (this.#network && this.#network !== networkId) throw new KeyCustodyError("foreign", `key custody belongs to network ${this.#network}, not ${networkId}`);
+    this.#network = networkId;
+  }
   async get(kid: string) {
     return this.#keys.get(kid) ?? null;
   }
   async put(kid: string, privateKey: KeyObject) {
     this.#keys.set(kid, privateKey);
+  }
+  async remove(kid: string) {
+    this.#keys.delete(kid);
   }
   async list() {
     return [...this.#keys.keys()];
@@ -256,29 +287,73 @@ export class MemoryKeyCustody implements KeyCustody {
   }
 }
 
+interface KeyFile {
+  note?: string;
+  /** The network these keys belong to. Absent in files written before 0.1.0: bound on first claim. */
+  networkId?: string;
+  keys: Record<string, string>;
+}
+
 /**
- * File custody: one JSON file, mode 0600, written atomically (temp file + rename), the same
- * pattern as the host's secrets.json. Keys are PKCS#8 PEM. The file is the only copy: back it up
- * like the verifier key.
+ * File custody: one JSON file, mode 0600, written atomically (temp file, fsync, rename) under a
+ * cross-process lock. Keys are PKCS#8 PEM. The file names the network it belongs to, so a key
+ * file from another installation (or a backup restored over a different database) is refused
+ * instead of used. A file readable by group or others is refused on read, not only set on write.
+ *
+ * File permissions do not encrypt anything: anyone who can read the file as this user, or as
+ * root, holds the keys. Back it up like the verifier key, and keep backups as private.
  */
 export class FileKeyCustody implements KeyCustody {
   readonly kind = "file" as const;
   #chain: Promise<unknown> = Promise.resolve();
   constructor(readonly path: string) {}
+  get location() {
+    return this.path;
+  }
 
-  async #read(): Promise<Record<string, string>> {
+  async #read(): Promise<KeyFile> {
+    let text: string;
     try {
-      const v = JSON.parse(await readFile(this.path, "utf8")) as { keys?: Record<string, string> };
-      return isObj(v.keys) ? (v.keys as Record<string, string>) : {};
+      if (process.platform !== "win32") {
+        const st = await stat(this.path);
+        if (!st.isFile()) throw new KeyCustodyError("unreadable", `federation key file ${this.path} is unreadable (not a regular file); restore the file from backup`);
+        if ((st.mode & 0o077) !== 0) throw new KeyCustodyError("insecure", `federation key file ${this.path} is readable by other users (mode ${(st.mode & 0o777).toString(8)}); run \`chmod 600 ${this.path}\` and check who could have read it`);
+      }
+      text = await readFile(this.path, "utf8");
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
-      throw new Error(`federation key file ${this.path} is unreadable: ${(e as Error).message.slice(0, 100)}`);
+      if (e instanceof KeyCustodyError) throw e;
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { keys: {} };
+      throw new KeyCustodyError("unreadable", `federation key file ${this.path} is unreadable (${(e as NodeJS.ErrnoException).code ?? "error"}); restore access or the file from backup`);
     }
+    let v: unknown;
+    try {
+      v = JSON.parse(text);
+    } catch {
+      throw new KeyCustodyError("corrupt", `federation key file ${this.path} is not valid JSON; restore it from backup (do not delete it: peers trust the keys it holds)`);
+    }
+    if (!isObj(v) || !isObj(v["keys"]) || (v["networkId"] !== undefined && typeof v["networkId"] !== "string")) throw new KeyCustodyError("corrupt", `federation key file ${this.path} has an unexpected shape; restore it from backup`);
+    return v as unknown as KeyFile;
+  }
+
+  async claim(networkId: string) {
+    const f = await this.#read();
+    if (f.networkId === networkId) return;
+    if (f.networkId) throw new KeyCustodyError("foreign", `federation key file ${this.path} belongs to network ${f.networkId}, but this database is network ${networkId}. Point APPPORT_SEARCH_FEDERATION_KEY_FILE at this network's key file, or restore the database that matches this key file. Nothing was changed.`);
+    // Unbound: a new file, or one written before files named their network.
+    await this.#write((cur) => {
+      if (cur.networkId && cur.networkId !== networkId) throw new KeyCustodyError("foreign", `federation key file ${this.path} was just bound to network ${cur.networkId} by another process`);
+      return { ...cur, networkId };
+    });
   }
 
   async get(kid: string) {
-    const pem = (await this.#read())[kid];
-    return pem ? createPrivateKey(pem) : null;
+    const pem = (await this.#read()).keys[kid];
+    if (!pem) return null;
+    try {
+      return createPrivateKey(pem);
+    } catch {
+      throw new KeyCustodyError("corrupt", `key ${kid} in ${this.path} is corrupt; restore the file from backup`);
+    }
   }
 
   /** Exclusive across processes (the API and the worker share the data directory). */
@@ -290,11 +365,11 @@ export class FileKeyCustody implements KeyCustody {
         await (await open(lock, "wx", 0o600)).close();
         break;
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw new KeyCustodyError("unreadable", `cannot lock federation key file ${this.path} (${(e as NodeJS.ErrnoException).code ?? "error"})`);
         // A lock left by a crashed process is stale after 30 s.
         const st = await stat(lock).catch(() => null);
         if (st && Date.now() - st.mtimeMs > 30_000) await unlink(lock).catch(() => undefined);
-        if (i > 200) throw new Error(`federation key file ${this.path} is locked by another process`);
+        if (i > 200) throw new KeyCustodyError("unreadable", `federation key file ${this.path} is locked by another process`);
         await delay(25);
       }
     }
@@ -305,13 +380,14 @@ export class FileKeyCustody implements KeyCustody {
     }
   }
 
-  async put(kid: string, privateKey: KeyObject) {
+  /** Read, change and atomically replace the file, under the lock. */
+  async #write(change: (cur: KeyFile) => KeyFile): Promise<void> {
     const run = this.#chain.then(() => this.#locked(async () => {
-      const keys = { ...(await this.#read()), [kid]: privateKey.export({ format: "pem", type: "pkcs8" }).toString() };
+      const next = change(await this.#read());
       const tmp = `${this.path}.${process.pid}.${Date.now()}.tmp`;
       const fh = await open(tmp, "wx", 0o600);
       try {
-        await fh.writeFile(JSON.stringify({ note: "AppPort Search federation signing keys. Private: never share, never commit. Back up with the data directory.", keys }, null, 2));
+        await fh.writeFile(JSON.stringify({ note: "AppPort Search federation signing keys. Private: never share, never commit. Back up with the data directory.", ...(next.networkId ? { networkId: next.networkId } : {}), keys: next.keys }, null, 2));
         await fh.sync();
       } finally {
         await fh.close();
@@ -322,7 +398,20 @@ export class FileKeyCustody implements KeyCustody {
     await run;
   }
 
+  async put(kid: string, privateKey: KeyObject) {
+    const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    await this.#write((cur) => ({ ...cur, keys: { ...cur.keys, [kid]: pem } }));
+  }
+
+  async remove(kid: string) {
+    await this.#write((cur) => {
+      const keys = { ...cur.keys };
+      delete keys[kid];
+      return { ...cur, keys };
+    });
+  }
+
   async list() {
-    return Object.keys(await this.#read());
+    return Object.keys((await this.#read()).keys);
   }
 }

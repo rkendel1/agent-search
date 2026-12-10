@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { AuthorityError, OPERATOR_ID, PERMISSIONS, type Permission } from "./authority.js";
 import { ConfigError, ENV, baseUrl, configPath, initDataDir, loadConfig, type SearchConfig } from "./config.js";
 import { startHttp } from "./http.js";
-import { createPublisher } from "./app.js";
+import { VERSION, createPublisher } from "./app.js";
 import { printVerification, publishCommand } from "./publish-cli.js";
 import { SearchRuntime, SearchWorker } from "./runtime.js";
 import { mcpRegistryProvider } from "./providers.js";
@@ -16,6 +16,8 @@ const HELP = `appport-search: run and manage a standalone AppPort Search service
 Usage: appport-search <command> [options]
 
 Setup
+  help, --help              This text (works before init)
+  version, --version        The installed version
   init                      Create the data directory, config and verifier key; build the empty index;
                             create a server key and a browser key for the built-in UI.
       --port <n>            Port to record in config.json (default 8787)
@@ -160,6 +162,7 @@ function parse(argv: string[]) {
       status: { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
+      version: { type: "boolean" },
     },
   });
 }
@@ -213,7 +216,11 @@ function keyInput(values: ReturnType<typeof parse>["values"]) {
 export async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parse(argv);
   const [command, sub, arg] = positionals;
-  if (values.help || !command) {
+  if (command === "version" || values.version) {
+    out(VERSION);
+    return 0;
+  }
+  if (values.help || !command || command === "help") {
     out(HELP);
     return command || values.help ? 0 : 1;
   }
@@ -407,6 +414,18 @@ export async function main(argv: string[]): Promise<number> {
 
   if (command === "start" || command === "worker") {
     const rt = await SearchRuntime.open(config);
+    // Fail closed before serving anything: a key file that belongs to another network, holds a
+    // different key than the identity names, or cannot be read safely is a configuration or
+    // restore error, never something to work around by making a new key.
+    const signing = await rt.feed.signingState();
+    rt.log("federation.signing", { state: signing.state, custody: signing.custody.kind, location: signing.custody.location });
+    if (signing.state === "foreign" || signing.state === "mismatch" || signing.state === "unavailable") {
+      err(`refusing to ${command}: federation signing key custody is ${signing.state}.`);
+      err(signing.detail ?? "");
+      await rt.close();
+      return 1;
+    }
+    if (signing.state === "missing") err(`WARNING: ${signing.detail ?? "the signing key is missing"} Readiness reports this until it is fixed.`);
     const worker = command === "worker" || !values["no-worker"] ? new SearchWorker(rt) : null;
     const http = command === "start" ? await startHttp(rt) : null;
     worker?.start();

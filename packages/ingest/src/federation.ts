@@ -5,6 +5,7 @@ import { DueWatermark, NEVER } from "./due.js";
 import type { PublicationRecord } from "./publications.js";
 import type { VerificationService } from "./verification.js";
 import {
+  KeyCustodyError,
   MemoryKeyCustody,
   SIGNATURE_ALGORITHMS,
   SignatureError,
@@ -64,7 +65,7 @@ const PUBLIC: Viewer = { scopes: [{ scope: "public" }] };
 const NOT_EXPORTED = /^(retrieval|http\.|federation\.)/;
 const EXPORTED_STATES = new Set(["published", "retired", "suspended"]);
 
-export type FederationErrorCode = "INVALID_INPUT" | "NOT_FOUND" | "CONFLICT" | "FORBIDDEN" | "federation.CURSOR_EXPIRED" | "federation.INVALID_CURSOR" | "federation.SIGNING_KEY_MISSING";
+export type FederationErrorCode = "INVALID_INPUT" | "NOT_FOUND" | "CONFLICT" | "FORBIDDEN" | "federation.CURSOR_EXPIRED" | "federation.INVALID_CURSOR" | "federation.SIGNING_KEY_MISSING" | "federation.KEY_MISMATCH" | "federation.KEY_CUSTODY_FOREIGN" | "federation.KEY_CUSTODY_UNAVAILABLE";
 
 export class FederationError extends Error {
   constructor(
@@ -220,6 +221,8 @@ interface NetworkRecord {
   backfilledAt?: string;
   /** A feed write failed: the next read re-sequences every exported publication. */
   dirty?: boolean;
+  /** When the feed was last marked dirty, so a backfill that started earlier keeps the mark. */
+  dirtyAt?: string;
 }
 
 interface FeedEntry {
@@ -260,6 +263,7 @@ export class FederationFeed {
   readonly #custody: KeyCustody;
   #ready: Promise<NetworkRecord> | null = null;
   #identityReady: Promise<IdentityDocument> | null = null;
+  #claimed: Promise<void> | null = null;
 
   constructor(options: { ledger: ResourceLedger; now?: () => Date; limits?: Partial<FederationLimits>; networkName?: string; custody?: KeyCustody }) {
     this.#ledger = options.ledger;
@@ -280,9 +284,9 @@ export class FederationFeed {
     if (existing) {
       // The id is the identity and never changes; the display name follows the configuration.
       if (this.#name && existing.name !== this.#name) {
-        const renamed = { ...strip<NetworkRecord>(existing), name: this.#name };
-        await this.#db.collection(NETWORK).insert(renamed as never, SELF).catch(() => undefined);
-        return renamed;
+        const name = this.#name;
+        const renamed = await this.#updateNetwork((n) => (n.name === name ? null : { ...n, name })).catch(() => null);
+        return renamed ?? { ...strip<NetworkRecord>(existing), name };
       }
       return strip(existing);
     }
@@ -307,13 +311,18 @@ export class FederationFeed {
     const n = await this.network();
     if (n.identity) return n.identity;
     this.#identityReady ??= (async () => {
+      const custody = await this.#custodyReady();
       const k = generateSigningKey();
-      await this.#custody.put(k.kid, k.privateKey);
+      await this.#custodyCall(() => custody.put(k.kid, k.privateKey));
       const at = this.#now().toISOString();
       const key: IdentityKey = { kid: k.kid, alg: "Ed25519", publicKey: k.publicKey, fingerprint: k.fingerprint, status: "active", activatedAt: at };
       const doc = signIdentity({ type: "appport-search-network-identity", v: 1, networkId: n.networkId, name: n.name, seq: 1, issuedAt: at, algorithms: [...SIGNATURE_ALGORITHMS], currentKid: k.kid, keys: [key] }, { kid: k.kid, privateKey: k.privateKey });
       const won = await this.#writeIdentity(null, doc, { at, by: "system", action: "key.created", kid: k.kid, detail: `first signing key ${k.fingerprint}` });
-      return won ?? (await this.network()).identity!;
+      if (won) return won;
+      // Another process created the identity first: the database's document is authoritative.
+      // This key was never published; it must not linger in custody.
+      await custody.remove(k.kid).catch(() => undefined);
+      return (await this.network()).identity!;
     })().finally(() => {
       this.#identityReady = null;
     });
@@ -340,29 +349,78 @@ export class FederationFeed {
     throw new FederationError("CONFLICT", "the identity changed while this operation ran; retry");
   }
 
+  /**
+   * Key custody, bound to this database's network. The network id lives in the database (one
+   * insert-if-absent record), so every process sharing the database agrees on it; custody that
+   * belongs to another network is refused, never used or overwritten.
+   */
+  async #custodyReady(): Promise<KeyCustody> {
+    const n = await this.network();
+    this.#claimed ??= this.#custodyCall(() => this.#custody.claim(n.networkId)).catch((e) => {
+      this.#claimed = null;
+      throw e;
+    });
+    await this.#claimed;
+    return this.#custody;
+  }
+
+  async #custodyCall<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof KeyCustodyError) throw new FederationError(e.problem === "foreign" ? "federation.KEY_CUSTODY_FOREIGN" : "federation.KEY_CUSTODY_UNAVAILABLE", `${e.message}. Signed federation is unavailable until this is fixed.`);
+      throw e;
+    }
+  }
+
   /** The current signing key from custody, checked against the document. Never generates one. */
   async #signer(): Promise<{ kid: string; privateKey: import("node:crypto").KeyObject; doc: IdentityDocument }> {
     const doc = await this.identity();
-    const privateKey = await this.#custody.get(doc.currentKid);
+    const custody = await this.#custodyReady();
+    const privateKey = await this.#custodyCall(() => custody.get(doc.currentKid));
     const current = doc.keys.find((k) => k.kid === doc.currentKid)!;
-    if (!privateKey || publicKeyOf(privateKey) !== current.publicKey) {
-      throw new FederationError("federation.SIGNING_KEY_MISSING", `this installation's signing key ${doc.currentKid} is not in key custody (${this.#custody.kind}); signed federation is unavailable. Restore the key file from backup, or run \`federation key recover\` (peers must then approve the new key).`);
+    if (!privateKey) {
+      throw new FederationError("federation.SIGNING_KEY_MISSING", `this installation's signing key ${doc.currentKid} is not in key custody (${custody.kind}: ${custody.location}); signed federation is unavailable. If another process or host signs for this network, point APPPORT_SEARCH_FEDERATION_KEY_FILE at the same key file. Otherwise restore the key file from backup. Only if the key is truly lost, run \`federation key recover\` (every peer must then approve the new key).`);
+    }
+    if (publicKeyOf(privateKey) !== current.publicKey) {
+      throw new FederationError("federation.KEY_MISMATCH", `key custody (${custody.location}) holds a different key under ${doc.currentKid} than this network's identity document names; it is refused. Restore the matching key file from backup. Nothing was signed.`);
     }
     return { kid: doc.currentKid, privateKey, doc };
   }
 
-  /** Operator view of the keys: the public document, custody state and history. No private material. */
-  async keyStatus(): Promise<{ identity: IdentityDocument; custody: { kind: string; holdsCurrent: boolean; held: string[] }; events: NonNullable<NetworkRecord["keyEvents"]> }> {
-    const identity = await this.identity();
-    const held = await this.#custody.list();
-    let holdsCurrent = false;
+  /**
+   * Whether this process can sign for its network, without creating anything. "not-created": no
+   * identity yet (created on first federation use). Anything but available/not-created means
+   * signed federation is stopped here; readiness reports it and \`start\` refuses to run with a
+   * foreign, mismatched or unusable key file.
+   */
+  async signingState(): Promise<{ state: "available" | "not-created" | "missing" | "mismatch" | "foreign" | "unavailable"; detail?: string; custody: { kind: string; location: string } }> {
+    const custody = { kind: this.#custody.kind, location: this.#custody.location };
+    const n = await this.network();
+    if (!n.identity) {
+      try {
+        await this.#custodyReady();
+        return { state: "not-created", custody };
+      } catch (e) {
+        return { state: (e as FederationError).code === "federation.KEY_CUSTODY_FOREIGN" ? "foreign" : "unavailable", detail: (e as Error).message, custody };
+      }
+    }
     try {
       await this.#signer();
-      holdsCurrent = true;
-    } catch {
-      holdsCurrent = false;
+      return { state: "available", custody };
+    } catch (e) {
+      const code = (e as FederationError).code;
+      const state = code === "federation.SIGNING_KEY_MISSING" ? "missing" : code === "federation.KEY_MISMATCH" ? "mismatch" : code === "federation.KEY_CUSTODY_FOREIGN" ? "foreign" : "unavailable";
+      return { state, detail: (e as Error).message, custody };
     }
-    return { identity, custody: { kind: this.#custody.kind, holdsCurrent, held: held.filter((k) => identity.keys.some((x) => x.kid === k)) }, events: (await this.network()).keyEvents ?? [] };
+  }
+
+  /** Operator view of the keys: the public document, custody state and history. No private material. */
+  async keyStatus(): Promise<{ identity: IdentityDocument; custody: { kind: string; location: string; state: string; detail?: string; holdsCurrent: boolean; held: string[] }; events: NonNullable<NetworkRecord["keyEvents"]> }> {
+    const identity = await this.identity();
+    const st = await this.signingState();
+    const held = await this.#custodyReady().then((c) => c.list()).catch(() => [] as string[]);
+    return { identity, custody: { kind: this.#custody.kind, location: this.#custody.location, state: st.state, ...(st.detail ? { detail: st.detail } : {}), holdsCurrent: st.state === "available", held: held.filter((k) => identity.keys.some((x) => x.kid === k)) }, events: (await this.network()).keyEvents ?? [] };
   }
 
   async #reissue(prior: IdentityDocument, keys: IdentityKey[], currentKid: string, signer: { kid: string; privateKey: import("node:crypto").KeyObject }, event: { by: string; action: string; kid?: string; detail?: string }): Promise<IdentityDocument> {
@@ -382,7 +440,7 @@ export class FederationFeed {
   async rotateKey(by: string): Promise<IdentityDocument> {
     const { kid, privateKey, doc } = await this.#signer();
     const k = generateSigningKey();
-    await this.#custody.put(k.kid, k.privateKey);
+    await this.#custodyCall(() => this.#custody.put(k.kid, k.privateKey));
     const at = this.#now().toISOString();
     const next: IdentityKey = { kid: k.kid, alg: "Ed25519", publicKey: k.publicKey, fingerprint: k.fingerprint, status: "active", activatedAt: at, link: linkKey(doc.networkId, { kid, privateKey }, k, at) };
     const keys = [...doc.keys.map((x) => (x.kid === kid ? { ...x, status: "retired" as const, retiredAt: at } : x)), next];
@@ -415,8 +473,9 @@ export class FederationFeed {
     let signer: { kid: string; privateKey: import("node:crypto").KeyObject } | null = null;
     const keys = doc.keys.map((x) => (x.kid === kid ? { ...x, status: "compromised" as const, compromisedAt: at } : x));
     if (kid === doc.currentKid) {
+      const custody = await this.#custodyReady();
       const k = generateSigningKey();
-      await this.#custody.put(k.kid, k.privateKey);
+      await this.#custodyCall(() => custody.put(k.kid, k.privateKey));
       keys.push({ kid: k.kid, alg: "Ed25519", publicKey: k.publicKey, fingerprint: k.fingerprint, status: "active", activatedAt: at });
       current = k.kid;
       signer = { kid: k.kid, privateKey: k.privateKey };
@@ -434,27 +493,50 @@ export class FederationFeed {
    */
   async recoverLostKey(by: string, reason = "the private key was lost"): Promise<IdentityDocument> {
     const doc = await this.identity();
-    let held = false;
-    try {
-      await this.#signer();
-      held = true;
-    } catch {
-      held = false;
-    }
-    if (held) throw new FederationError("INVALID_INPUT", "the current signing key is held; nothing to recover (rotate instead)");
+    const st = await this.signingState();
+    if (st.state === "available") throw new FederationError("INVALID_INPUT", "the current signing key is held; nothing to recover (rotate instead)");
+    // Recovery is only for a key that is absent. A key file that is foreign, unreadable, corrupt
+    // or holds a different key is a configuration or restore problem; minting an unlinked key
+    // over it would cut off whichever process still holds the real key.
+    if (st.state !== "missing") throw new FederationError("INVALID_INPUT", `recovery refused: key custody is ${st.state}, not missing. Fix it first: ${st.detail ?? ""}`.slice(0, 600));
+    const custody = await this.#custodyReady();
     const at = this.#now().toISOString();
     const k = generateSigningKey();
-    await this.#custody.put(k.kid, k.privateKey);
+    await this.#custodyCall(() => custody.put(k.kid, k.privateKey));
     const keys: IdentityKey[] = [...doc.keys.map((x) => (x.kid === doc.currentKid ? { ...x, status: "lost" as const, lostAt: at } : x)), { kid: k.kid, alg: "Ed25519", publicKey: k.publicKey, fingerprint: k.fingerprint, status: "active", activatedAt: at }];
     return this.#reissue(doc, keys, k.kid, { kid: k.kid, privateKey: k.privateKey }, { by, action: "key.recovered", kid: k.kid, detail: `${doc.currentKid} lost: ${reason.slice(0, 200)}; new key ${k.fingerprint} must be approved by each peer` });
   }
 
+  /**
+   * Change the network record against its current version (retried on a concurrent write). Every
+   * write to it goes through here or #writeIdentity: a write built from a stale read would revert
+   * the identity document or key events another process just wrote. `change` returns null to skip.
+   */
+  async #updateNetwork(change: (cur: NetworkRecord) => NetworkRecord | null): Promise<NetworkRecord | null> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      let raw = (await this.#db.collection(NETWORK).get(SELF)) as (NetworkRecord & { __version: number }) | null;
+      if (!raw) {
+        await this.network();
+        raw = (await this.#db.collection(NETWORK).get(SELF)) as NetworkRecord & { __version: number };
+      }
+      const next = change(strip<NetworkRecord>(raw));
+      if (!next) return null;
+      try {
+        await this.#db.transaction(async (tx) => {
+          tx.collection(NETWORK).set(SELF, next as never, { ifVersion: raw!.__version } as never);
+        });
+        return next;
+      } catch (e) {
+        if (!isPrecondition(e)) throw e;
+      }
+    }
+    throw new FederationError("CONFLICT", "the network record kept changing while this operation ran; retry");
+  }
+
   /** Start a new feed epoch: every reader's cursor expires and it re-reads the feed (idempotently). */
   async resetEpoch(): Promise<string> {
-    const n = (await this.#db.collection(NETWORK).get(SELF)) as (NetworkRecord & { __version: number }) | null;
-    const rec = n ? strip<NetworkRecord>(n) : await this.network();
     const epoch = `ep_${randomBytes(6).toString("hex")}`;
-    await this.#db.collection(NETWORK).insert({ ...rec, epoch } as never, SELF);
+    await this.#updateNetwork((n) => ({ ...n, epoch }));
     this.#ready = null;
     return epoch;
   }
@@ -464,12 +546,15 @@ export class FederationFeed {
     const n = await this.network();
     if (n.backfilledAt && !n.dirty) return n;
     this.#ready ??= (async () => {
+      const startedAt = this.#now().toISOString();
       for (const p of await all<PublicationRecord>(this.#db, "publications")) await this.touch(p, { force: true });
-      const fresh = await this.network();
-      const next = { ...fresh, backfilledAt: this.#now().toISOString() } as NetworkRecord;
-      delete next.dirty;
-      await this.#db.collection(NETWORK).insert(next as never, SELF);
-      return next;
+      const done = await this.#updateNetwork((cur) => {
+        const next = { ...cur, backfilledAt: startedAt } as NetworkRecord;
+        // A failure marked after this pass began is kept, so the next read sequences again.
+        if (!cur.dirtyAt || cur.dirtyAt < startedAt) delete next.dirty, delete next.dirtyAt;
+        return next;
+      });
+      return done ?? (await this.network());
     })().finally(() => {
       this.#ready = null;
     });
@@ -495,7 +580,7 @@ export class FederationFeed {
     } catch (e) {
       // Never lose a change silently: mark the feed for a full re-sequence on the next read.
       const n = await this.network().catch(() => null);
-      if (n) await this.#db.collection(NETWORK).insert({ ...n, dirty: true } as never, SELF).catch(() => undefined);
+      if (n) await this.#updateNetwork((cur) => ({ ...cur, dirty: true, dirtyAt: this.#now().toISOString() })).catch(() => undefined);
       void e;
     }
   }
@@ -505,7 +590,8 @@ export class FederationFeed {
     const identity = await this.identity();
     const signing = await this.#signer().then(
       () => ({ algorithms: [...SIGNATURE_ALGORITHMS], state: "available" as const }),
-      (e: Error) => ({ algorithms: [...SIGNATURE_ALGORITHMS], state: "unavailable" as const, detail: e.message.slice(0, 300) }),
+      // Peers see only the reason code: the full diagnostic (key file location) is for this operator.
+      (e: Error) => ({ algorithms: [...SIGNATURE_ALGORITHMS], state: "unavailable" as const, detail: `this installation cannot sign right now (${(e as FederationError).code ?? "error"}); its operator has been told why` }),
     );
     const exported = await all<FeedEntry>(this.#db, FEED, [{ field: "exported", eq: true }]);
     return {
@@ -644,8 +730,9 @@ export interface PeerPolicy {
   /** Imports appear in search results only after this installation verified them itself. */
   requireLocalVerification: boolean;
   /**
-   * Unsigned (protocol version 1) records: refused (default), recorded but hidden (quarantine), or
-   * accepted and shown (permit). An explicit, audited operator choice; never a fallback.
+   * Unsigned (protocol version 1) records: refused (default), each held for operator review
+   * whatever the other policies say (quarantine), or handled like signed records under the other
+   * policies (permit). An explicit, audited operator choice; never a fallback.
    */
   legacyUnsigned: "refuse" | "quarantine" | "permit";
   /** Accept a new key the trusted key introduced with a valid rotation link, without operator approval. Default false. */
@@ -1189,17 +1276,16 @@ export class FederationService {
     const at = this.#now().toISOString();
     const prior = p.trust ?? NEW_TRUST;
     const kept = input.fingerprint ? prior.keys.find((k) => k.fingerprint === input.fingerprint && k.status === "trusted") : undefined;
+    // A key this installation no longer trusts (retired, revoked, lost or declared compromised)
+    // is never made trusted again by re-adding the peer; the peer's current key is approved instead.
+    const known = input.fingerprint && !kept ? prior.keys.find((k) => k.fingerprint === input.fingerprint) : undefined;
+    if (known) throw new FederationError("INVALID_INPUT", `that fingerprint belongs to key ${known.kid}, which is ${known.status} here${known.compromisedAt ? ` (compromised from ${known.compromisedAt})` : ""}; re-adding cannot trust it again. Re-add without a fingerprint, then approve the key the peer presents after confirming it with its operator.`);
     const trust: PeerTrust = kept
       ? { ...prior, state: "trusted", history: [...prior.history, { at, by, action: "trust.re-established", detail: `${kept.kid} (fingerprint confirmed at re-add)` }].slice(-200) }
       : { ...prior, state: prior.keys.some((k) => k.status === "trusted") ? "key-change-pending" : "pending", ...(input.fingerprint ? { pinnedFingerprint: input.fingerprint } : {}), history: [...prior.history, { at, by, action: "trust.pending", detail: "re-added without a confirmed fingerprint" }].slice(-200) };
     if (!kept) {
       // Previously trusted keys stay as history (verifying what was received); a key must be approved again.
       trust.keys = prior.keys.map((k) => (k.status === "trusted" ? { ...k, status: "revoked" as const, revokedAt: at, statusFrom: "operator" as const } : k));
-      if (input.fingerprint) {
-        const old = prior.keys.find((k) => k.fingerprint === input.fingerprint);
-        if (old) trust.keys = trust.keys.map((k) => (k.kid === old.kid ? { ...old, status: "trusted" as const } : k));
-        if (old) trust.state = "trusted";
-      }
     }
     const policy = this.#policy({ ...p.policy, ...(input.policy ?? {}) });
     const peer = await this.#save(
@@ -1673,7 +1759,9 @@ export class FederationService {
     if (trust.state === "revoked") return { proceed: false, state: "trust-revoked", detail: "trust in this peer was revoked; approve a key to restore it" };
     if (version === 1) {
       const policy = peer.policy.legacyUnsigned;
-      if (trust.signedSince) {
+      // A peer that has signed a record or presented a key this installation trusts has shown it
+      // speaks version 2: offering only version 1 now is a downgrade, whatever was applied.
+      if (trust.signedSince || trust.keys.length > 0) {
         const permitted = policy === "permit" && trust.legacyPermittedAt && trust.downgradeAt && trust.legacyPermittedAt >= trust.downgradeAt;
         if (!permitted) {
           if (!trust.downgradeAt) await this.#updateTrust(peer.id, (_p, t) => ((t.downgradeAt = at), t.history.push({ at, by: "sync", action: "downgrade.detected", detail: "the peer signed before and now offers only unsigned version 1" }), { trust: t, action: "trust.downgrade-detected" }), "sync").catch(() => undefined);
@@ -1837,6 +1925,10 @@ export class FederationService {
         if (known && rec.updatedAt < known.updatedAt) {
           return this.#reject(peer, raw, sync, "replayed-or-stale", `revision ${rec.revision.slice(0, 20)} (${rec.updatedAt}) is older than the revision already recorded (${known.updatedAt})`, signature?.kid);
         }
+        // Undoing a withdrawal needs a strictly newer statement: same-time content is a replay.
+        if (known?.lifecycle === "withdrawn" && rec.lifecycle !== "withdrawn" && rec.updatedAt <= known.updatedAt) {
+          return this.#reject(peer, raw, sync, "replayed-or-stale", `revision ${rec.revision.slice(0, 20)} (${rec.updatedAt}) would undo a withdrawal recorded at ${known.updatedAt}; a republication must be newer`, signature?.kid);
+        }
         if (prior?.localHold) {
           await this.#saveImport(prior, { pending: rec, ...(signature ? { pendingSignature: signature } : {}) }, { action: "held-locally", revision: rec.revision });
           sync.counts.held++;
@@ -1850,7 +1942,10 @@ export class FederationService {
         const isNew = !prior?.applied;
         // Lifecycle changes to something already imported always apply: they only withdraw.
         const lifecycleOnly = !isNew && rec.lifecycle !== "active";
-        const decision = lifecycleOnly ? "apply" : isNew ? (rec.lifecycle !== "active" ? "ignore" : peer.policy.newPublications === "automatic" ? "apply" : peer.policy.newPublications === "review" ? "hold" : "ignore") : peer.policy.updates === "automatic" ? "apply" : "hold";
+        const policyDecision = lifecycleOnly ? "apply" : isNew ? (rec.lifecycle !== "active" ? "ignore" : peer.policy.newPublications === "automatic" ? "apply" : peer.policy.newPublications === "review" ? "hold" : "ignore") : peer.policy.updates === "automatic" ? "apply" : "hold";
+        // Quarantine: an unsigned record is never applied by policy alone; the operator reviews each
+        // one. (A withdrawal still applies: it only removes.)
+        const decision = gate.legacy === "quarantine" && !signature && policyDecision === "apply" && !lifecycleOnly ? "hold" : policyDecision;
         const fresh = prior ?? ({ id, peerId: peer.id, networkId: peer.networkId, remotePublicationId: rec.id, status: "pending-review", firstSeenAt: at, history: [] } as unknown as ImportRecord);
         if (decision === "ignore") {
           await this.#saveImport(prior, { ...(prior ? {} : fresh), status: "ignored", lifecycle: rec.lifecycle, ...(rec.resource ? { remoteResourceId: rec.resource.id } : {}) }, { action: "ignored", revision: rec.revision, detail: rec.lifecycle !== "active" ? `not imported: ${rec.lifecycle}` : "policy: newPublications=ignore" });
@@ -1974,7 +2069,10 @@ export class FederationService {
 
     if (rec.lifecycle !== "withdrawn" && rec.resource) {
       const r = rec.resource;
-      const priorClaims = Object.keys(base.applied?.resource?.claims ?? {});
+      // Only predicates this import itself wrote from the peer's claims may be retracted. The
+      // receiver's own federation.* statements (provenance, publisher, remote verification) are
+      // never retractable by the peer: dropping a claim key must not strip provenance.
+      const priorClaims = Object.keys(base.applied?.resource?.claims ?? {}).filter((k) => !NOT_EXPORTED.test(k));
       const claims = Object.entries(r.claims).filter(([k]) => !NOT_EXPORTED.test(k));
       const statements: StatementInput[] = [
         ...claims.map(([predicate, value]) => ({ predicate, value })),
@@ -2003,7 +2101,7 @@ export class FederationService {
       );
       resourceId = obs.resourceId ?? resourceId;
       for (const c of rec.capabilities ?? []) {
-        const priorCapClaims = Object.keys(base.applied?.capabilities?.find((x) => x.id === c.id)?.claims ?? {});
+        const priorCapClaims = Object.keys(base.applied?.capabilities?.find((x) => x.id === c.id)?.claims ?? {}).filter((k) => !NOT_EXPORTED.test(k));
         const o = await this.#ledger.observe(
           {
             source,
@@ -2040,7 +2138,9 @@ export class FederationService {
       if (rec.lifecycle !== "active") for (const localId of Object.values(capabilityResources)) await this.#ledger.retire(localId, PUBLIC, actor, why[rec.lifecycle]).catch(() => undefined);
     }
 
-    const keep: FederationRecord | undefined = rec.lifecycle === "withdrawn" ? (base.applied ? { ...base.applied, lifecycle: "withdrawn", revision: rec.revision, sequence: rec.sequence } : undefined) : rec;
+    // A withdrawal keeps the last content for history but takes the tombstone's time, so a replay
+    // of the earlier active record is older than what is known and is refused, not resurrected.
+    const keep: FederationRecord | undefined = rec.lifecycle === "withdrawn" ? (base.applied ? { ...base.applied, lifecycle: "withdrawn", revision: rec.revision, sequence: rec.sequence, ...(rec.updatedAt ? { updatedAt: rec.updatedAt } : {}) } : undefined) : rec;
     const saved = await this.#saveImport(
       prior,
       {

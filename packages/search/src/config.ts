@@ -22,6 +22,12 @@ export interface SearchConfig {
   namespace: string;
   /** Services tenant that owns this instance's keys and grants. */
   tenant: string;
+  /**
+   * Federation signing key file. Default `<dataDir>/federation-keys.json`. Every process that
+   * shares one database (API, worker, other hosts) must point at the same file (or a synchronized
+   * copy of it); a process whose file does not hold the current key cannot sign and says so.
+   */
+  federationKeyFile?: string;
   /** Display name of this installation's federation network (its id is generated and stored). */
   networkName?: string;
   verifierKey?: string;
@@ -93,6 +99,8 @@ export const ENV = {
   webTermsAck: "APPPORT_SEARCH_WEB_TERMS_ACK",
   braveApiKey: "APPPORT_SEARCH_BRAVE_API_KEY",
   webBaseUrl: "APPPORT_SEARCH_WEB_BASE_URL",
+  federationKeyFile: "APPPORT_SEARCH_FEDERATION_KEY_FILE",
+  networkName: "APPPORT_SEARCH_NETWORK_NAME",
   /** Read by clients and CLI examples; never by the server. */
   apiKey: "APPPORT_SEARCH_API_KEY",
 } as const;
@@ -174,7 +182,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: { da
     ...(storage === "remote" ? { feltdb: { url: feltdbUrl!, ...(env[ENV.feltdbToken] ? { token: env[ENV.feltdbToken] } : {}) } } : {}),
     namespace: file.namespace ?? DEFAULTS.namespace,
     tenant: file.tenant ?? DEFAULTS.tenant,
-    ...((env["APPPORT_SEARCH_NETWORK_NAME"] ?? (file as { networkName?: string }).networkName) ? { networkName: (env["APPPORT_SEARCH_NETWORK_NAME"] ?? (file as { networkName?: string }).networkName)!.slice(0, 100) } : {}),
+    ...((env[ENV.networkName] ?? file.networkName) ? { networkName: (env[ENV.networkName] ?? file.networkName)!.slice(0, 100) } : {}),
+    ...((env[ENV.federationKeyFile] ?? file.federationKeyFile) ? { federationKeyFile: resolve(dataDir, (env[ENV.federationKeyFile] ?? file.federationKeyFile)!) } : {}),
     ...(verifierKey ? { verifierKey } : {}),
     browser: {
       enabled: bool(env[ENV.browser], ENV.browser) ?? file.browser?.enabled ?? DEFAULTS.browser.enabled,
