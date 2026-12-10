@@ -555,3 +555,206 @@ New user-visible behavior is limited to:
 - the startup refusals listed in [configuration](../operations/configuration.md);
 - the `signing` readiness check;
 - the operator-facing custody states.
+- retention of operational history (`limits.historyRetentionDays`), which the brief's section 8
+  requires.
+
+## 12. Completion criteria
+
+Checked on the release-candidate commit `09c1e49`, from a fresh clone.
+
+| Criterion | State | Evidence |
+|---|---|---|
+| Slices 8–10 in a coherent release branch | met | `claude/release-hardening` is linear from `b3a0d01` (Slice 10 ← 9 ← 8 ← default branch). **Not merged:** merging needs approval |
+| Dependencies install without unpublished local checkouts | met | section 0.3; pack smoke installs from tarballs plus the registry only |
+| Signing identity consistent across supported topologies | met for one host | section 1.2, 7 tests with real processes. Several hosts on remote FeltDB: **not tested**, documented as such |
+| Key storage and failure behavior documented and tested | met | [keys and identity](../operations/keys-and-identity.md); `key-custody`, `shared-identity`, `operations` tests |
+| Security invariants have code-level evidence | met | section 2: 9 fixes, each with a test that failed before the fix; S1–S26 |
+| Full tests pass on the final commit | met | `release:check`: 377 tests, 376 pass, 1 optional skip (external CDP engine) |
+| Repeatability tests pass | met on `74a6db9` after the test fix (section 3.2); the rerun of every group on `09c1e49` was in progress when this was written | section 3 |
+| Browser coverage automated and committed | met | `ui-federation.test.ts`, 7 Chromium tests, gated |
+| Package artifacts install and work in a clean consumer | met | pack smoke, 9 steps |
+| Public APIs and protocol contracts documented | met | `packages/search/README.md`, [protocol](../federation/protocol.md), contract snapshot test |
+| Upgrade and recovery tested | met | upgrade proofs from `b3a0d01` and `af8d68e`, each with rollback; backup and restore test |
+| Release validation reproducible | met | `npm run release:check` from a fresh clone: 17/17 |
+| Changelog and release notes complete | met | [CHANGELOG](../../CHANGELOG.md), [release notes](../release-notes/0.1.0.md) |
+| A clean clone reproduces the release checks | met | the run above |
+
+## 13. Final report
+
+Labels: **implemented** (code exists), **tested** (automated test or recorded run),
+**deployed** (running in production). **Nothing is deployed or published.**
+
+### 13.1 Initial repository and branch state
+
+- The default branch `claude/fervent-knuth-hipw8q` was at `1947eb9` (Slices 0–7).
+- Slices 8, 9 and 10 were on their own branches, linear, ending at `b3a0d01`, with a clean tree.
+- This milestone branched `claude/release-hardening` from `b3a0d01`.
+
+Details: section 0.1.
+
+### 13.2 Slice 8–10 dependency and ancestry
+
+- The ancestry is linear, and each slice tip is an ancestor of `b3a0d01`.
+- Every runtime dependency is published on npm, at exact versions.
+- There is no git or local-checkout dependency.
+- AuthBoundry is a test-only fixture (`AUTHBOUNDRY_CHECKOUT`).
+
+Details: sections 0.2 and 0.3.
+
+### 13.3 Release-blocking findings
+
+| # | Finding | State |
+|---|---|---|
+| 1 | No publish path, all packages private | fixed: `publish:packages`, manual workflow, `private` removed |
+| 2 | No packed-artifact test | fixed: pack smoke |
+| 3 | Key file not bound to its network; no shared-database story | fixed and tested (section 1) |
+| 4 | Key file permissions not checked on read | fixed and tested |
+| 5 | Config not validated; unsafe combinations accepted | fixed and tested (section 4) |
+| 6 | No committed browser test of federation | fixed (section 3.4) |
+| 7 | No clean-clone run of the final commit | done: 17/17 on `09c1e49` |
+| 8 | No upgrade test from earlier data | fixed: two upgrade proofs with rollback |
+| 9 | Security audit: 8 findings | fixed and tested (section 2) |
+| 10 | Feed pages unbounded in bytes, so a peer could stop syncing for good | fixed and tested |
+| 11 | Intermittent two-installation failure | cause found (the test's "wrong" fingerprint was right 1 time in 16), fixed, evidence in section 3.2 |
+| 12 | Two benchmarks had not run since Slice 10 | repaired (section 8) |
+| 13 | Operational history unbounded; peer sync history showed the oldest syncs | fixed and tested (section 8) |
+
+No release-blocking finding is open.
+
+### 13.4 Security audit findings
+
+- Nine defects were fixed, each with a regression test that fails without the fix: eight from
+  the audit and the page byte budget.
+- Nine items were reviewed and accepted, with reasons. They are release notes limitations 1–9.
+
+Section 2.
+
+### 13.5 Signing-key storage and shared-database results
+
+- The identity is authoritative in the database.
+- One key file is bound to one network.
+- The service fails closed: `missing`, `mismatch`, `foreign` and `unavailable` are refused or
+  reported, and a key is never silently regenerated.
+- All 7 required tests are **tested**, with real processes on one host.
+- Several hosts on remote FeltDB: **implemented, not tested**.
+
+Section 1.
+
+### 13.6 Automated browser test results
+
+- `ui-federation.test.ts` has 7 tests in Chromium, and all pass in `release:check` on `09c1e49`.
+- The external-CDP-engine test is the only optional skip. It needs an engine that this release
+  does not use.
+
+### 13.7 Repeatability results
+
+- On `74a6db9`: 19 of 20 runs passed. The one failure was the test bug described in section 3.2,
+  now fixed.
+- On `09c1e49`: every group was being run again when this report was written. Full suite runs 1
+  and 2 passed (377 tests, 376 pass, 1 optional skip). The remaining results are recorded when
+  they finish.
+
+### 13.8 Full test results on the final commit
+
+On `09c1e49`, from a fresh clone, Node 24.22.3, linux/x64:
+
+- `release:check`: 17/17 gates in 10.8 minutes;
+- 377 tests: 376 passed, 0 failed, 1 optional skip;
+- AuthBoundry conformance ran against a real server;
+- `npm audit` found 0 vulnerabilities;
+- the tree was clean after the run, with no leftover worktrees.
+
+### 13.9 npm package contents and consumer installation
+
+- There are seven packages, `0.1.0`, with exact internal pins. Each tarball is checked against
+  a file allowlist, its exports and its bin.
+- Pack smoke passed all 9 steps in a clean consumer project:
+  - registry dependencies only;
+  - a strict TypeScript consumer;
+  - the CLI;
+  - two installations;
+  - publishing, verification, federation and restart.
+- The publish dry run passed for all seven.
+- Known: `@appport/services` type declarations need `@types/express` under
+  `skipLibCheck: false` (limitation 12).
+
+### 13.10 Upgrade and recovery evidence
+
+- `scripts/upgrade-proof.mjs` runs from `b3a0d01` (Slice 10, 8 steps) and from `af8d68e`
+  (Slice 9, unsigned v1, 9 steps). Each run uses real data, upgrades in place, and checks
+  identity, keys, provenance, search, publishing and continued signed sync. Each then rolls back
+  by restoring the backup under the old build.
+- Backup and restore is tested, including a restore without the key file: the identity is kept,
+  the state is `missing`, and no key is generated.
+- Damaged-storage refusals are tested.
+
+### 13.11 Performance measurements
+
+Section 8, with the raw data in `benchmarks/release-0.1.0/`.
+
+- Search and discovery are unchanged against Slice 10.
+- Federation receiving is about 1–2 ms slower per sync, up to about 40 % on a large backlog.
+- Start to ready takes about 0.3–0.7 s, and the idle process uses about 110 MB.
+- A key-authenticated REST request costs about 45 ms. Upstream scrypt dominates that, which
+  limits one API process to about 20–28 requests per second (limitation 14).
+
+### 13.12 Public API and compatibility assessment
+
+- The contract snapshot pins the public surface: 64 REST routes, 63 AppPort capabilities, the CLI
+  (38 commands), 22 environment variables and the exports of nine entry points.
+- Federation wire-format test vectors are fixed.
+- `@appport/search`, `/client` and `/appport` are the stable surface. The six libraries are
+  experimental while 0.x.
+- Compatibility matrix: [compatibility](../operations/compatibility.md). Tested: Node 24 on
+  linux x64. Untested: Node 25+, macOS and Windows.
+- One configuration key was added: `limits.historyRetentionDays`, default 7.
+
+### 13.13 Release documentation added
+
+- README, rewritten for users;
+- CHANGELOG;
+- release notes, with 14 known limitations;
+- SECURITY.md;
+- operations: configuration, keys and identity, backup and restore, upgrade, compatibility,
+  release checklist;
+- federation security invariants S17–S26;
+- this report.
+
+### 13.14 Remaining unsupported or untested deployment scenarios
+
+- Remote FeltDB storage, including several hosts on one database (implemented, not tested).
+- macOS and Windows (POSIX file-mode checks).
+- Node 25 and later.
+- Plain-http peers on untrusted networks (documented risk).
+- Public-internet federation at scale.
+- Multi-hop federation (not built).
+- KMS or HSM key storage (not built; the key file is the only custody).
+- An external CDP browser engine.
+- Live web-search provider use (opt-in live suite only; hosted resale blocked by ADR 0005).
+- A sustained load above about 25 key-authenticated requests per second per API process.
+
+### 13.15 Release-candidate commit and tag proposal
+
+- Commit: `09c1e49` on `claude/release-hardening`. That is the code; this report adds only
+  documentation commits after it.
+- Proposed tags, **not created**:
+  - `v0.1.0-rc.1` on the final commit of this branch;
+  - `v0.1.0` after approval, then `npm run publish:packages`.
+- Before publishing:
+  - fill in the LICENSE appendix copyright line;
+  - add the `NPM_TOKEN` secret and the `npm-publish` environment with required reviewers;
+  - approve merging the branch, or publishing from it.
+
+### 13.16 Is it ready to publish?
+
+**Conditionally ready: only documented, accepted limitations remain.**
+
+- Every required gate passes on `09c1e49`: 17/17 from a fresh clone.
+- No release-blocking finding is open.
+- What remains is the 14 known limitations in the release notes, including:
+  - per-request key verification cost (limitation 14);
+  - untested remote storage and non-Linux platforms.
+
+These limitations need the maintainer's acceptance. Publishing also needs explicit approval,
+the LICENSE copyright line, and an npm token on the machine that publishes. This is not a claim
+that the product is production-ready: nothing is deployed.
