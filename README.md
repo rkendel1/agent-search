@@ -19,9 +19,10 @@ Architecture:
 - [Slice 0 assessment](docs/architecture/0001-slice-0-assessment.md);
 - [Slice 2 discovery pipeline](docs/architecture/0002-slice-2-discovery-pipeline.md);
 - [Slice 3 standalone product and report](docs/architecture/0003-slice-3-standalone-product.md);
-- [Slice 4 web search and report](docs/architecture/0004-slice-4-web-search.md).
+- [Slice 4 web search and report](docs/architecture/0004-slice-4-web-search.md);
+- [Slice 5 capability discovery and AppPort adoption, and report](docs/architecture/0005-slice-5-capability-discovery.md).
 
-Guides: [deployment](docs/guides/deployment.md), [browser security](docs/guides/browser-security.md), [AppPort integration](docs/guides/appport-integration.md). Decision records are in [`docs/adr/`](docs/adr).
+Guides: [deployment](docs/guides/deployment.md), [browser security](docs/guides/browser-security.md), [AppPort integration](docs/guides/appport-integration.md), [from a search to an AppPort call](docs/guides/appport-adoption.md) (runnable: `node examples/appport-adoption/walkthrough.mjs`). Decision records are in [`docs/adr/`](docs/adr).
 
 ## Packages
 

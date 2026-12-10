@@ -89,7 +89,20 @@ const search = new SearchClient({ baseUrl: process.env.APPPORT_SEARCH_URL!, apiK
 const { results, nextCursor } = await search.query({ q: "weather", types: ["mcp_server"] });
 ```
 
-Methods: `query`, `discover`, `get`, `related`, `ingest`, `ingestion`, `browse`, `status`, `rebuild`. On failure they throw `SearchApiError` with `status`, `code`, `message` and `retryAfterMs`.
+Methods: `query`, `discover`, `capability`, `get`, `related`, `ingest`, `ingestion`, `browse`, `status`, `rebuild`. On failure they throw `SearchApiError` with `status`, `code`, `message` and `retryAfterMs`.
+
+### Capabilities, and continuing in AppPort
+
+```ts
+const { results } = await search.discover({ intent: "Create and send an invoice", types: ["capability"], filters: { effects: ["consequential"] } });
+results[0].match;                                   // which fields matched, protocols, stated constraints, evidence; no score
+const view = await search.capability(results[0].id); // contract, stated requirements, evidence, history, next steps
+
+import { appportTarget, compareContract } from "@appport/search/appport"; // pure: connects to nothing
+// Connect, authorize and call with AppPort's own packages; see docs/guides/appport-adoption.md.
+```
+
+Search never invokes a discovered capability and never grants authority. A Search key is not a credential for any other application. The [adoption guide](../../docs/guides/appport-adoption.md) walks the whole path, and `node examples/appport-adoption/walkthrough.mjs` runs it against a real local AppPort application.
 
 ## CLI reference
 
@@ -118,7 +131,8 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
 | `POST /v1/search` `{q?, types?, filters?, limit≤50, cursor?}` · `GET /v1/search?q=&type=&limit=&cursor=` | `search.query` | `search.read` |
 | `POST /v1/search` `{q, sources: ["web"] \| ["index","web"], web?: {country?, language?, includeDomains?, excludeDomains?, freshness?, safeSearch?}, limit≤50, cursor?}` (the web part returns at most the provider's per-request maximum, 20 for Brave, and says so in `sources.web.note`) · `GET /v1/search?q=&source=web` | `search.query` | `search.read` + `search.web` |
 | `POST /v1/retrieve` `{url}` | `search.retrieve` | `search.browse` |
-| `POST /v1/discover` `{intent, types?, limit?, cursor?}` | `search.discover` | `search.read` |
+| `POST /v1/discover` `{intent, types?, filters?: {requiresAuth?, effects?, accepts?, returns?, capabilityKinds?, ...}, limit?, cursor?}`: each result has a `match` explanation | `search.discover` | `search.read` |
+| `GET /v1/capabilities/:id?asOf=` | `search.capability` | `search.read` |
 | `GET /v1/resources/:id` | `search.get` | `search.read` |
 | `GET /v1/resources/:id/related?relationship=&direction=&limit=&cursor=` | `search.related` | `search.read` |
 | `POST /v1/ingest` `{seeds?: [{kind:"origin",url}], provider?: {id:"mcp-registry",query}, visibility?}` | `search.ingest` | `search.ingest` |
@@ -156,6 +170,15 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
   Fields the provider did not supply are absent. These results are leads, not verified resources: they are never stored and never indexed.
 - **Combined results** are a stable merge. Index results (the `verified` tier) come first, then web results. Each result has a `ranking` record that gives its tier, its position in its own source and its query-term coverage. Provider scores are never used for ranking.
 - **`search.retrieve`** fetches one page through the same SSRF, robots and size boundaries as ingestion. It returns its title, description and text with retrieval evidence (`untrusted: true`, `stored: false`). It stores nothing.
+- **Capability results** add `capability` (kind, name, version, required inputs, whether schemas were stated, stated permissions and effect, media types). `match` says which of the intent's terms matched in the name, description, schema or related resources, plus the requested protocols, each requested constraint next to what the record states, and the evidence that holds now. There is no confidence score.
+- **`search.capability`** returns one capability:
+  - `contract`: input and output schemas exactly as published, each with its source, or `null` when none was stated;
+  - `requirements`: authentication, permissions, effect and declared authorization, as stated;
+  - `evidence`: checks with their expiry, what was not checked, and availability;
+  - `history`, readable `asOf` a time;
+  - `next`: for AppPort capabilities, the origin, application, capability, version and digest to continue with in AppPort. Other protocols get `available: false` and a reason.
+
+  An expired check is reported as `expired`, never as verified. A capability its application stopped publishing is `retired`, with the reason in its history.
 - **Visibility** is enforced when results are read. A key sees only its scopes (default `public`) in results, totals, pages, `get`, `related` and rebuilds.
 
 ## More
@@ -163,4 +186,5 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
 - [Deployment guide](../../docs/guides/deployment.md): configuration, storage modes, worker scaling, health, upgrade and rebuild.
 - [Browser security model](../../docs/guides/browser-security.md).
 - [AppPort integration guide](../../docs/guides/appport-integration.md).
-- ADRs: [providers](../../docs/adr/0001-provider-selection.md), [storage](../../docs/adr/0002-storage.md), [browser runtime](../../docs/adr/0003-browser-runtime.md), [authorization](../../docs/adr/0004-authorization.md), [web search provider](../../docs/adr/0005-web-search-provider.md).
+- [From a search to an AppPort call](../../docs/guides/appport-adoption.md): the adoption guide.
+- ADRs: [providers](../../docs/adr/0001-provider-selection.md), [storage](../../docs/adr/0002-storage.md), [browser runtime](../../docs/adr/0003-browser-runtime.md), [authorization](../../docs/adr/0004-authorization.md), [web search provider](../../docs/adr/0005-web-search-provider.md), [capability discovery and AppPort adoption](../../docs/adr/0006-capability-discovery-and-appport-adoption.md).

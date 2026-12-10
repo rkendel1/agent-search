@@ -12,7 +12,7 @@ export type DimensionState = TargetState | "mixed" | "unverified";
 export interface DimensionSummary {
   state: DimensionState;
   /** Latest record per checked target. A target is what was checked within the dimension. */
-  targets: Record<string, { state: TargetState; checkedAt: string; method: string; verificationId: string }>;
+  targets: Record<string, { state: TargetState; checkedAt: string; method: string; verificationId: string; expiresAt?: string }>;
 }
 
 /**
@@ -40,7 +40,7 @@ export interface EvidenceSummary {
   labels: string[];
 }
 
-const LABEL: Record<VerificationDimension, string> = {
+export const VERIFICATION_LABELS: Readonly<Record<VerificationDimension, string>> = {
   ownership: "ownership-verified",
   endpoint: "endpoint-verified",
   protocol: "protocol-verified",
@@ -73,6 +73,7 @@ export function summarizeEvidence(input: {
         checkedAt: v.checkedAt,
         method: v.method,
         verificationId: v.id,
+        ...(v.expiresAt ? { expiresAt: v.expiresAt } : {}),
       };
     }
     const states = new Set(Object.values(targets).map((t) => t.state));
@@ -109,9 +110,9 @@ export function summarizeEvidence(input: {
   if (declaredBy.length > 0) labels.push("self-declared");
   for (const d of VERIFICATION_DIMENSIONS) {
     const s = dimensions[d];
-    if (Object.values(s.targets).some((t) => t.state === "verified")) labels.push(LABEL[d]);
+    if (Object.values(s.targets).some((t) => t.state === "verified")) labels.push(VERIFICATION_LABELS[d]);
   }
-  if (!VERIFICATION_DIMENSIONS.some((d) => labels.includes(LABEL[d]))) labels.push("unverified");
+  if (!VERIFICATION_DIMENSIONS.some((d) => labels.includes(VERIFICATION_LABELS[d]))) labels.push("unverified");
   if (availability === "unavailable") labels.push("unavailable");
   if (input.status === "suspended") labels.push("suspended");
   if (input.status === "retired") labels.push("retired");

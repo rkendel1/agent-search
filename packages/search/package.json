@@ -17,7 +17,11 @@
       "types": "./dist/src/client.d.ts",
       "import": "./dist/src/client.js"
     },
-    "./ui/appport-search.js": "./ui/appport-search.js"
+    "./ui/appport-search.js": "./ui/appport-search.js",
+    "./appport": {
+      "types": "./dist/src/appport.d.ts",
+      "import": "./dist/src/appport.js"
+    }
   },
   "files": [
     "dist/src",
@@ -44,6 +48,8 @@
     "@feltdb/core": "0.26.0"
   },
   "devDependencies": {
+    "@appport/client": "1.2.0",
+    "@appport/transport-http": "1.1.11",
     "@types/node": "^24.0.0",
     "playwright-core": "1.63.0",
     "typescript": "^5.7.0"

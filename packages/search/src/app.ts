@@ -90,6 +90,11 @@ const FILTERS = {
     sourceKinds: strings(),
     availability: strings(),
     publisherClaimed: { type: "boolean" },
+    requiresAuth: { type: "boolean" },
+    effects: strings(),
+    accepts: strings(),
+    returns: strings(),
+    capabilityKinds: strings(),
   },
 };
 
@@ -224,10 +229,11 @@ export function createSearchApplication(deps: AppDeps) {
     defineCapability({
       name: "search.discover",
       version: 1,
-      description: "Find resources for a stated need. The intent is interpreted deterministically into types, protocols and keywords; no model is used.",
+      description:
+        "Find resources and capabilities for a stated need. The intent is interpreted deterministically into types, protocols and keywords; no model is used. Each result explains its match field by field (name, description, schema, related) and states its evidence. Capability filters: requiresAuth, effects, accepts, returns, capabilityKinds.",
       effect: "observation",
       authorization: ["search.read"],
-      input: obj({ intent: { type: "string", minLength: 1, maxLength: 512 }, types: strings(), limit: { type: "integer", minimum: 1, maximum: 50 }, cursor: { type: "string", maxLength: 2000 } }, ["intent"]),
+      input: obj({ intent: { type: "string", minLength: 1, maxLength: 512 }, types: strings(), filters: FILTERS, limit: { type: "integer", minimum: 1, maximum: 50 }, cursor: { type: "string", maxLength: 2000 } }, ["intent"]),
       output: anyObject,
       handler: op("search.discover", "search.read", async (input, { grant }) => {
         const r = await api.discover(grant.scopes, input as never);
@@ -243,6 +249,17 @@ export function createSearchApplication(deps: AppDeps) {
       input: obj({ id: { type: "string", minLength: 1, maxLength: 200 } }, ["id"]),
       output: anyObject,
       handler: op("search.get", "search.read", async (input, { grant }) => ({ output: await api.get(grant.scopes, input as never), units: { results: 1 } })),
+    } as never),
+    defineCapability({
+      name: "search.capability",
+      version: 1,
+      description:
+        "One capability, normalized: what it does (publisher text), who exposes it, its stated contract with the source of each fact, requirements, what was and was not checked, its history (asOf for a past state) and how to continue through its own protocol. Read-only: Search never contacts or invokes the capability and grants no authority.",
+      effect: "observation",
+      authorization: ["search.read"],
+      input: obj({ id: { type: "string", minLength: 1, maxLength: 200 }, asOf: { type: "string", maxLength: 40 } }, ["id"]),
+      output: anyObject,
+      handler: op("search.capability", "search.read", async (input, { grant }) => ({ output: await api.capability(grant.scopes, input as never), units: { results: 1 } })),
     } as never),
     defineCapability({
       name: "search.related",

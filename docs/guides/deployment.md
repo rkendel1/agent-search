@@ -43,6 +43,7 @@ Precedence is: environment, then `<dataDir>/config.json` (written by `init`), th
 | `APPPORT_SEARCH_WEB_TERMS_ACK` | — | Must equal `brave-search-api-tos-2026-09-01`, or web search stays off |
 | `APPPORT_SEARCH_BRAVE_API_KEY` | — | The operator's own Brave subscription token. Environment only: `config.json` refuses it |
 | `APPPORT_SEARCH_WEB_BASE_URL` | Brave's endpoint | Override for tests; must be https (http only to loopback) |
+| `APPPORT_SEARCH_DEV_LOOPBACK_PORTS` | off | Local development only. Comma-separated ports: retrieval may reach `127.0.0.1`/`::1` on these ports and on 80/443, so a local Search can ingest local AppPort applications. Logged as `retrieval.dev-loopback` at startup. Never set it on a shared or production server. |
 
 Abuse limits are set in `config.json` under `limits`:
 

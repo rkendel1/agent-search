@@ -242,3 +242,18 @@ test("an organization publisher's resources are invisible outside the organizati
   assert.ok(await ledger.describe(r.resourceId, { scopes: [{ scope: "organization", organizationId: "acme" }] }));
   await ledger.close();
 });
+
+test("an MCP tool list attaches to a known server and never creates one", async () => {
+  const { publishing, ledger } = stack();
+  const { session } = await enroll(publishing, "Weather Co");
+  const endpoint = "https://weather.example/mcp";
+  const tools = JSON.stringify({ tools: [{ name: "get_forecast", description: "Forecast for a city.", inputSchema: { type: "object", properties: { city: { type: "string" } } } }] });
+  await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-tools", body: tools, url: endpoint }), code("NOT_FOUND"));
+  assert.equal((await ledger.listResources()).resources.length, 0, "nothing was written");
+  const serverJson = JSON.stringify({ name: "io.example/weather", description: "Weather tools.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] });
+  const server = await publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson });
+  const attached = await publishing.submitDocument(session, { adapter: "mcp-tools", body: tools, url: endpoint });
+  assert.equal(attached.resourceId, server.resourceId, "the tools attach to the existing server");
+  assert.equal(attached.capabilities.length, 1);
+  assert.notEqual(attached.capabilities[0]!.resourceId, server.resourceId, "a tool is its own resource");
+});

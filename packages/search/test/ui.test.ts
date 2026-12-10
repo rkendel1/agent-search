@@ -40,6 +40,9 @@ let browser: Browser;
 let siteKey = "";
 let uiKey = "";
 let otherOriginKey = "";
+let capKey = "";
+interface ExampleApp { origin: string; port: number; close(): Promise<void> }
+let invoicing: ExampleApp;
 
 const card = (name: string, description: string, host: string) => ({
   name,
@@ -78,31 +81,35 @@ before(async () => {
   await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
   siteOrigin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
 
+  // The real example AppPort application, for the capability mode.
+  const example = new URL("../../../../examples/appport-adoption/invoicing-app.mjs", import.meta.url).href;
+  invoicing = await ((await import(example)) as { startInvoicingApp: () => Promise<ExampleApp> }).startInvoicingApp();
   dir = mkdtempSync(join(tmpdir(), "appport-search-ui-"));
   initDataDir(dir);
   const config = loadConfig({}, { dataDir: dir });
   config.log = "silent";
   config.web.ratePerSecond = 1000;
   const resolve = async (host: string): Promise<ResolvedAddress[]> => {
-    if (host.endsWith(".test")) return [{ address: "127.0.0.1", family: 4 }];
+    if (host.endsWith(".test") || host === "127.0.0.1") return [{ address: "127.0.0.1", family: 4 }];
     throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
   };
-  const retriever = new Retriever([new WebNetworkAdapter({ policy: new DestinationPolicy({ ports: [P], allowCidrs: ["127.0.0.1/32"] }), resolver: resolve })]);
+  const retriever = new Retriever([new WebNetworkAdapter({ policy: new DestinationPolicy({ ports: [P, invoicing.port], allowCidrs: ["127.0.0.1/32"] }), resolver: resolve })]);
   rt = await SearchRuntime.open(config, { retriever, log: () => {}, webProvider });
   http = await startHttp(rt, { port: 0 });
   worker = new SearchWorker(rt, { pollMs: 100 });
   worker.start();
   await rt.projector.rebuild();
 
-  const run = await rt.discovery.startRun({ seeds: [{ kind: "origin", url: `http://alpha.test:${P}` }, { kind: "origin", url: `http://beta.test:${P}` }], visibility: visibilityOfScope("public") });
+  const run = await rt.discovery.startRun({ seeds: [{ kind: "origin", url: `http://alpha.test:${P}` }, { kind: "origin", url: `http://beta.test:${P}` }, { kind: "origin", url: invoicing.origin }], visibility: visibilityOfScope("public") });
   const deadline = Date.now() + 20_000;
-  while ((await rt.api.query(["public"], { q: "forecast" })).total < 2) {
+  while ((await rt.api.query(["public"], { q: "forecast" })).total < 2 || (await rt.api.query(["public"], { q: "invoice", types: ["capability"] })).total < 2) {
     if (Date.now() > deadline) throw new Error(`run ${run.id} did not index both agents`);
     await new Promise((r) => setTimeout(r, 100));
   }
 
   siteKey = (await rt.keys.create({ name: "site", owner: "site", permissions: ["search.read", "search.web"], origins: [siteOrigin] })).secret;
   uiKey = (await rt.keys.create({ name: "ui", owner: "ops", permissions: ["search.read"], origins: [http.url] })).secret;
+  capKey = (await rt.keys.create({ name: "cap", owner: "site", permissions: ["search.read"], origins: [siteOrigin] })).secret;
   otherOriginKey = (await rt.keys.create({ name: "elsewhere", owner: "x", permissions: ["search.read"], origins: ["https://elsewhere.example"] })).secret;
   browser = await chromium.launch();
 });
@@ -114,6 +121,7 @@ after(async () => {
   await rt?.close();
   await new Promise<void>((r) => site.close(() => r()));
   await new Promise<void>((r) => fixture.close(() => r()));
+  await invoicing?.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -223,6 +231,48 @@ test("23: the widget searches the web when asked, and labels provider results as
   assert.ok(items[0]!.chips.includes("unverified"));
   assert.match((await page.textContent(".aps-status")) ?? "", /^Showing 2 results \(no more\)$/, "no invented total");
   assert.match((await page.textContent(".aps-note")) ?? "", /unverified leads/);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test("capability mode: intent discovery, the five steps, and Connect/Use only where AppPort can actually be used", async () => {
+  const { page, errors } = await sitePageWith(capKey, { mode: "capabilities", types: ["capability"] });
+  assert.match((await page.getAttribute(".aps input[type=search]", "placeholder")) ?? "", /What do you need to do/);
+  await page.fill(".aps input[type=search]", "Create and send an invoice");
+  await page.click(".aps button[type=submit]");
+  await page.waitForSelector(".aps li");
+  const first = await page.$eval(".aps li", (li) => ({
+    title: li.querySelector(".aps-title")?.textContent,
+    chips: Array.from(li.querySelectorAll(".aps-chip")).map((c) => c.textContent),
+    inputs: Array.from(li.querySelectorAll(".aps-inputs")).map((c) => c.textContent),
+  }));
+  assert.equal(first.title, "invoice.create");
+  assert.ok(first.chips.some((c) => /^match: name/.test(c ?? "")), JSON.stringify(first.chips));
+  assert.ok(first.chips.includes("source: crawler") && first.chips.includes("protocol-verified") && !first.chips.includes("unverified"), JSON.stringify(first.chips));
+  assert.ok(first.inputs.some((t) => /^Required inputs: /.test(t ?? "") && ["customerEmail", "amountCents", "currency"].every((f) => t!.includes(f))), JSON.stringify(first.inputs));
+  await page.click(".aps li .aps-details");
+  await page.waitForSelector(".aps li .aps-panel");
+  const steps = await page.$$eval(".aps li:first-child .aps-step", (xs) => xs.map((x) => ({ title: x.querySelector("h4")?.textContent, off: x.classList.contains("off"), code: Array.from(x.querySelectorAll("pre")).map((p) => p.textContent) })));
+  assert.deepEqual(steps.map((s) => s.title), ["1. Discover", "2. Inspect", "3. Connect", "4. Authorize", "5. Use"]);
+  assert.ok(steps.every((s) => !s.off), "an available AppPort capability enables every step");
+  assert.match(steps[2]!.code.join(), new RegExp(`AppPort.discover\\(\\{ origin: "${invoicing.origin}"`));
+  assert.match(steps[4]!.code.join(), /app\.call\("invoice\.create"/);
+  const panel = (await page.textContent(".aps li:first-child .aps-panel")) ?? "";
+  assert.match(panel, /Required permissions \(stated by the application\): invoices\.write/);
+  assert.match(panel, /Search grants nothing/i);
+  assert.match(panel, /Discovery does not establish trust/);
+
+  // An A2A skill: discoverable and inspectable, but Search offers no Connect or Use for it.
+  await page.fill(".aps input[type=search]", "marine forecast");
+  await page.click(".aps button[type=submit]");
+  await page.waitForFunction(() => document.querySelector(".aps li .aps-title")?.textContent === "Alpha Forecast Agent skill");
+  assert.ok((await page.$$eval(".aps li:first-child .aps-chip", (xs) => xs.map((x) => x.textContent))).includes("unverified"));
+  await page.click(".aps li .aps-details");
+  await page.waitForSelector(".aps li .aps-panel");
+  const a2a = await page.$$eval(".aps li:first-child .aps-step", (xs) => xs.map((x) => ({ off: x.classList.contains("off"), code: x.querySelectorAll("pre").length, text: x.textContent })));
+  assert.deepEqual(a2a.map((s) => s.off), [false, false, true, true, true]);
+  assert.equal(a2a[2]!.code + a2a[4]!.code, 0, "no connection or invocation code for a path that does not exist");
+  assert.match(a2a[2]!.text ?? "", /Not available through AppPort/);
   assert.deepEqual(errors, []);
   await page.close();
 });

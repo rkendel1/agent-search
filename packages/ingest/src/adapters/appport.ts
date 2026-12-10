@@ -1,4 +1,5 @@
 import { discoverApplication, type PublicDiscoveryResult } from "@appport/client";
+import { capabilityDigest, type AppPortManifest, type CapabilityVersionEntry } from "@appport/protocol";
 import type { IdentifierInput, RelationshipInput, VerificationInput } from "@appport/search-core";
 import type { Retriever, RetrievalNetwork, RetrievalResult } from "@appport/search-retrieval";
 import type { AdapterObservation, AdapterOutput, DocumentContext } from "./types.js";
@@ -41,16 +42,69 @@ export function retrieverFetch(retriever: Retriever, network: RetrievalNetwork, 
 export interface AppPortDiscovery {
   result: PublicDiscoveryResult;
   retrievals: RetrievalResult[];
+  /**
+   * The manifest bytes discoverApplication itself retrieved and checked, parsed. Present only
+   * when the manifest was fetched. Used solely to read the schemas of capability versions whose
+   * digest AppPort verified (see `verifiedDefinition`).
+   */
+  manifest?: unknown;
 }
 
 export async function discoverAppPort(origin: string, retriever: Retriever, network: RetrievalNetwork, timeoutMs = 15_000): Promise<AppPortDiscovery> {
   const retrievals: RetrievalResult[] = [];
   const result = await discoverApplication({ origin, fetch: retrieverFetch(retriever, network, retrievals), timeoutMs });
-  return { result, retrievals };
+  const manifest = manifestFrom(result, retrievals);
+  return { result, retrievals, ...(manifest !== undefined ? { manifest } : {}) };
+}
+
+/** The manifest document among the retrievals made by discoverApplication, if it was fetched. */
+function manifestFrom(result: PublicDiscoveryResult, retrievals: RetrievalResult[]): unknown {
+  if (!result.origin || !result.application) return undefined;
+  const discovery = retrievals[0];
+  if (!discovery?.ok) return undefined;
+  try {
+    const doc = JSON.parse(Buffer.from(discovery.body).toString("utf8")) as { manifest?: unknown };
+    if (typeof doc.manifest !== "string") return undefined;
+    const url = new URL(doc.manifest, result.origin).toString();
+    const r = retrievals.find((x) => x.ok && (x.url === url || x.requestedUrl === url));
+    return r?.ok ? JSON.parse(Buffer.from(r.body).toString("utf8")) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The manifest definition of a capability version, but only if AppPort verified its reference
+ * and the digest recomputed over these exact bytes equals the one AppPort recomputed. Anything
+ * else returns undefined, and no schema is recorded: a schema is never taken from bytes that
+ * AppPort did not check.
+ */
+export function verifiedDefinition(manifest: unknown, cap: PublicDiscoveryResult["capabilities"][number]): CapabilityVersionEntry | undefined {
+  if (cap.status !== "verified" || !cap.digest.recomputed || !manifest || typeof manifest !== "object") return undefined;
+  const m = manifest as AppPortManifest;
+  if (!Array.isArray(m.capabilities)) return undefined;
+  let digest: string | undefined;
+  try {
+    digest = capabilityDigest(m, cap.name, cap.version);
+  } catch {
+    return undefined;
+  }
+  if (digest !== cap.digest.recomputed) return undefined;
+  return m.capabilities.find((c) => c.name === cap.name)?.definitions?.find((d) => d.version === cap.version);
+}
+
+/** Default lifetime of an AppPort reference check: after it, the check reads "expired" until repeated. */
+export const APPPORT_VERIFICATION_TTL_MS = 7 * 24 * 3600 * 1000;
+
+export interface AppPortNormalizeOptions {
+  manifest?: unknown;
+  verificationTtlMs?: number;
 }
 
 /** Pure normalization of a discovery result. */
-export function appportFromDiscovery(result: PublicDiscoveryResult, context: DocumentContext): AdapterOutput & { verifications: AppPortVerification[] } {
+export function appportFromDiscovery(result: PublicDiscoveryResult, context: DocumentContext, options: AppPortNormalizeOptions = {}): AdapterOutput & { verifications: AppPortVerification[] } {
+  const ttl = options.verificationTtlMs ?? APPPORT_VERIFICATION_TTL_MS;
+  const expiresAt = new Date(Date.parse(context.observedAt) + ttl).toISOString();
   const origin = result.origin;
   if (!origin || result.state === "unavailable" || result.state === "malformed") {
     return {
@@ -86,8 +140,10 @@ export function appportFromDiscovery(result: PublicDiscoveryResult, context: Doc
   const capabilityObs: AdapterObservation[] = [];
   const relationships: RelationshipInput[] = [];
   for (const cap of result.capabilities) {
-    const ids: IdentifierInput[] = [{ scheme: "capability-ref", value: `${origin}/.well-known/appport#capability=${encodeURIComponent(`${cap.name}@${cap.version}`)}` }];
+    const ids: IdentifierInput[] = [{ scheme: "capability-ref", value: appportCapabilityRef(origin, cap.name, cap.version) }];
     relationships.push({ kind: "exposes", target: { type: "capability", identifiers: ids } });
+    // Contract facts come from the authoritative manifest, and only for a verified reference.
+    const def = verifiedDefinition(options.manifest, cap);
     capabilityObs.push({
       input: observation(
         context,
@@ -104,6 +160,17 @@ export function appportFromDiscovery(result: PublicDiscoveryResult, context: Doc
           "appport.referenceReasons": cap.reasons.length ? cap.reasons : undefined,
           "appport.declared": cap.declared ? boundJson(cap.declared) : undefined,
           "auth.required": cap.declared ? (typeof cap.declared.authorization === "object" ? true : cap.declared.authorization === "public (declared)" ? false : undefined) : undefined,
+          version: cap.version,
+          inputSchema: def ? exactJson(def.inputSchema) : undefined,
+          outputSchema: def ? exactJson(def.outputSchema) : undefined,
+          "appport.schemaOmitted": def && (exactJson(def.inputSchema) === undefined || exactJson(def.outputSchema) === undefined) ? "a schema larger than 60000 characters is not recorded; read it from the live manifest" : undefined,
+          "appport.kind": def?.kind,
+          "appport.permissions": def ? [...(def.authorization ?? [])] : undefined,
+          "appport.effect": def?.effect,
+          "appport.idempotency": def?.idempotency,
+          "appport.deprecated": def?.deprecated === true ? true : undefined,
+          "appport.capabilityDigest": def ? cap.digest.recomputed : undefined,
+          "appport.application.id": result.application?.id,
           protocols: ["appport"],
           interfaces: [{ protocol: "appport", url: origin }],
         }),
@@ -120,6 +187,7 @@ export function appportFromDiscovery(result: PublicDiscoveryResult, context: Doc
         method: "appport.discoverApplication",
         verifier: { kind: "protocol-probe", id: "appport-search", adapter: APPPORT_ADAPTER.id, adapterVersion: APPPORT_ADAPTER.version },
         checkedAt: context.observedAt,
+        ...(cap.status === "verified" ? { expiresAt } : {}),
         evidence: { kind: "appport.public-discovery.capability", data: boundJson({ name: cap.name, version: cap.version, status: cap.status, reasons: cap.reasons, digest: cap.digest }) },
       },
     });
@@ -134,10 +202,16 @@ export function appportFromDiscovery(result: PublicDiscoveryResult, context: Doc
       method: "appport.discoverApplication",
       verifier: { kind: "protocol-probe", id: "appport-search", adapter: APPPORT_ADAPTER.id, adapterVersion: APPPORT_ADAPTER.version },
       checkedAt: context.observedAt,
+      ...(result.state === "reference-verified" ? { expiresAt } : {}),
       evidence: { kind: "appport.public-discovery", ...(result.contract ? { digest: result.contract.digest } : {}), data: evidence },
     },
   });
 
+  // The application's own description and documentation, from the manifest AppPort checked.
+  const m = options.manifest as AppPortManifest | undefined;
+  const app = m && result.contract && m.application?.id === result.application?.id ? m.application : undefined;
+  const docUrl = app?.documentation && /^https?:\/\//i.test(app.documentation) ? app.documentation : undefined;
+  if (docUrl) relationships.push({ kind: "has_documentation", target: { type: "document", identifiers: [{ scheme: "url", value: docUrl }] } });
   const service = observation(
     context,
     APPPORT_ADAPTER,
@@ -146,6 +220,8 @@ export function appportFromDiscovery(result: PublicDiscoveryResult, context: Doc
     statements({
       name: result.application?.name,
       version: result.application?.version,
+      description: typeof app?.description === "string" ? app.description : undefined,
+      documentation: docUrl,
       "appport.application.id": result.application?.id,
       "appport.contractDigest": result.contract?.digest,
       "appport.discoveryState": result.state,
@@ -167,4 +243,16 @@ export function appportFromDiscovery(result: PublicDiscoveryResult, context: Doc
     findings: result.state === "unresolved" ? [{ severity: "warning", code: "appport.unresolved", message: result.reasons.join(", ") }] : [],
     verifications,
   };
+}
+
+/** The capability reference Search records for an AppPort capability version. */
+export function appportCapabilityRef(origin: string, name: string, version: number): string {
+  return `${origin}/.well-known/appport#capability=${encodeURIComponent(`${name}@${version}`)}`;
+}
+
+/** A contract schema is recorded exactly or not at all: a pruned schema would misstate the contract. */
+function exactJson(value: unknown, maxChars = 60_000): unknown {
+  if (value === undefined) return undefined;
+  const text = JSON.stringify(value);
+  return text !== undefined && text.length <= maxChars ? JSON.parse(text) : undefined;
 }

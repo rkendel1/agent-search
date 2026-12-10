@@ -9,7 +9,7 @@ export {
   scopeKeyOf,
   visibilityOfScope,
 } from "./identifiers.js";
-export { summarizeEvidence, type DimensionState, type DimensionSummary, type EvidenceSummary, type TargetState } from "./evidence.js";
+export { VERIFICATION_LABELS, summarizeEvidence, type DimensionState, type DimensionSummary, type EvidenceSummary, type TargetState } from "./evidence.js";
 export {
   LedgerError,
   ResourceLedger,

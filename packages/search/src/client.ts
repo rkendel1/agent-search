@@ -108,8 +108,94 @@ export interface SearchResultItem {
     observed: { availability: string };
     publisherClaimed: boolean;
     verified: string[];
+    /** Labels whose checks expired and were not repeated. */
+    expired?: string[];
     sourceKinds: string[];
   };
+  /** For capabilities: what it takes and offers, as its sources state it. */
+  capability?: CapabilityFacet;
+}
+
+export interface SchemaField {
+  name: string;
+  required: boolean;
+  in?: string;
+  type?: string;
+  description?: string;
+}
+
+export interface CapabilityFacet {
+  kind?: string;
+  name?: string;
+  version?: string | number;
+  inputs: SchemaField[];
+  hasInputSchema: boolean;
+  hasOutputSchema: boolean;
+  authRequired?: boolean;
+  permissions?: string[];
+  effect?: string;
+  accepts: string[];
+  returns: string[];
+}
+
+export interface DiscoverFilters {
+  protocols?: string[];
+  networks?: string[];
+  status?: string[];
+  labels?: string[];
+  sourceKinds?: string[];
+  availability?: string[];
+  publisherClaimed?: boolean;
+  requiresAuth?: boolean;
+  effects?: string[];
+  accepts?: string[];
+  returns?: string[];
+  capabilityKinds?: string[];
+}
+
+export interface MatchExplanation {
+  kind: "exact" | "name" | "description" | "schema" | "related" | "none";
+  coverage: number;
+  fields: { name: string[]; description: string[]; schema: string[]; related: string[] };
+  protocol?: { requested: string[]; matched: string[] };
+  constraints: { constraint: string; requested: unknown; stated: unknown }[];
+  evidence: { verified: string[]; expired: string[]; selfDeclared: boolean; availability: string; status: string };
+}
+
+export interface DiscoverOutput extends Omit<QueryOutput, "results"> {
+  results: (SearchResultItem & { match: MatchExplanation })[];
+  interpretation: { method: "keywords"; terms: string[]; types?: string[]; protocols?: string[]; filters?: DiscoverFilters };
+}
+
+/** A fact and the source that stated it. */
+export interface Sourced<T = unknown> {
+  value: T;
+  source: { kind: string; id: string; adapter: string };
+  basis: string;
+  observedAt: string;
+  otherSources?: number;
+}
+
+export interface CapabilityView {
+  id: string;
+  type: "capability";
+  status: string;
+  asOf: string;
+  identifiers: { scheme: string; value: string }[];
+  name: string;
+  description?: string;
+  descriptionIsPublisherText?: true;
+  kind: string | null;
+  protocols: string[];
+  version?: string | number;
+  providers: { id: string; type: string; relationship: string; title: string; status: string; identifiers: { scheme: string; value: string }[]; labels: string[]; documentation: { id: string; url: string }[]; appportApplicationId?: string }[];
+  contract: { inputSchema: Sourced | null; outputSchema: Sourced | null; inputs: SchemaField[]; accepts: string[]; returns: string[]; interfaces?: Sourced; appportKind?: Sourced; idempotency?: Sourced; appportDigest?: Sourced<string>; schemaOmitted?: Sourced<string> };
+  requirements: { authentication: Sourced<boolean> | { value: null; note: string }; permissions?: Sourced<string[]>; declared?: Sourced; effect?: Sourced<string>; securityRequirements?: Sourced; hints?: Sourced & { note: string }; authority: string };
+  evidence: { labels: string[]; expired: string[]; checks: { dimension: string; target: string; state: string; checkedAt: string; method: string; expiresAt?: string }[]; availability: string; declaredBy: string[]; publisherClaimed: string[]; lastObservedAt?: string; checked: string[]; notChecked: string[] };
+  history: { observations: number; firstObservedAt?: string; events: { kind: string; from: string | null; to: string; at: string; reason: string | null }[] };
+  next:
+    | { via: "appport"; available: boolean; reason?: string; target: { origin: string; applicationId?: string; capability: string; version?: string | number; digest?: string }; steps: { step: string; package: string; call: string; note: string }[] }
+    | { via: string; available: false; reason: string; interfaces?: unknown };
 }
 
 export interface QueryOutput {
@@ -171,8 +257,14 @@ export class SearchClient {
     return this.#call("POST", "/v1/retrieve", { url });
   }
 
-  discover(input: { intent: string; types?: string[]; limit?: number; cursor?: string }): Promise<QueryOutput & { interpretation: { method: "keywords"; terms: string[]; types?: string[]; protocols?: string[] } }> {
+  /** Find resources and capabilities for a stated need; each result explains its match. */
+  discover(input: { intent: string; types?: string[]; filters?: DiscoverFilters; limit?: number; cursor?: string }): Promise<DiscoverOutput> {
     return this.#call("POST", "/v1/discover", input);
+  }
+
+  /** One capability: contract, requirements, evidence, history and next steps. Read-only. */
+  capability(id: string, options: { asOf?: string } = {}): Promise<CapabilityView> {
+    return this.#call("GET", `/v1/capabilities/${encodeURIComponent(id)}${options.asOf ? `?asOf=${encodeURIComponent(options.asOf)}` : ""}`);
   }
 
   get(id: string): Promise<Record<string, unknown>> {

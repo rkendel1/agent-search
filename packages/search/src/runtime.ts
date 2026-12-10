@@ -6,7 +6,7 @@ import { BrowserRuntime } from "@appport/search-browser";
 import { ResourceLedger } from "@appport/search-core";
 import { IndexProjector, IndexReader, SearchApi, readState } from "@appport/search-index";
 import { DiscoveryService } from "@appport/search-ingest";
-import { Retriever, WebNetworkAdapter } from "@appport/search-retrieval";
+import { DestinationPolicy, Retriever, WebNetworkAdapter } from "@appport/search-retrieval";
 import { BRAVE_TERMS_VERSION, ProviderGateway, boundedHttp, braveProvider, type ProviderHttp, type WebSearchProvider } from "@appport/search-web";
 import { KeyManager, OPERATOR_ID, APPLICATION_ID, localPolicyAuthorizer, searchExtension } from "./authority.js";
 import type { SearchConfig } from "./config.js";
@@ -116,7 +116,8 @@ export class SearchRuntime {
       apiKeyVerifierKey: config.verifierKey,
     } as never);
     this.keys = new KeyManager({ services: this.services, tenant: config.tenant, defaultRequestsPerMinute: config.limits.requestsPerMinute, ...(options.now ? { now: options.now } : {}) });
-    this.retriever = options.retriever ?? new Retriever([new WebNetworkAdapter()]);
+    this.retriever = options.retriever ?? new Retriever([new WebNetworkAdapter(config.devLoopbackPorts.length ? { policy: new DestinationPolicy({ ports: [80, 443, ...config.devLoopbackPorts], allowCidrs: ["127.0.0.1/32", "::1/128"] }) } : {})]);
+    if (config.devLoopbackPorts.length) this.log("retrieval.dev-loopback", { ports: config.devLoopbackPorts, warning: "loopback destinations are reachable; local development only" });
     this.discovery = new DiscoveryService({ ledger: this.ledger, retriever: this.retriever, services: this.services as never, operator: { principalId: OPERATOR_ID, principalType: "operator" }, ...(options.now ? { now: options.now } : {}) });
     this.projector = new IndexProjector({ ledger: this.ledger, owner: `projector-${this.instanceId}`, log: this.log });
     this.reader = new IndexReader(this.ledger);

@@ -38,7 +38,7 @@ const OWNERSHIP_TTL_MS = 30 * 24 * 3600_000;
 const REGISTRABLE: ReadonlySet<ResourceType> = new Set(["agent", "service", "api", "mcp_server", "capability", "dataset"] as ResourceType[]);
 /** Identifier schemes whose value carries an origin that a challenge can prove control of. */
 const ORIGIN_SCHEMES = new Set(["url", "a2a-agent-card", "mcp-endpoint", "openapi-document", "appport-origin", "api-endpoint", "capability-ref"]);
-const SUBMITTABLE = new Set(["a2a-agent-card", "openapi", "mcp-server-json"]);
+const SUBMITTABLE = new Set(["a2a-agent-card", "openapi", "mcp-server-json", "mcp-tools"]);
 
 export class PublishingError extends Error {
   constructor(
@@ -243,6 +243,12 @@ export class PublishingService {
           capabilities.push({ key: obs.input.identifiers[0]!.value, ...(r.resourceId ? { resourceId: r.resourceId } : { error: "identity conflict" }) });
         }
       } catch (error) {
+        if (i === 0 && obs.requireExisting && error instanceof LedgerError && error.code === "NOT_FOUND") {
+          throw new PublishingError("NOT_FOUND", "the document describes a resource Search does not know yet; publish or register it first (for MCP tools: the server's server.json)");
+        }
+        if (i === 0 && obs.requireExisting && error instanceof LedgerError && error.code === "NOT_FOUND") {
+          throw new PublishingError("NOT_FOUND", "the document describes a resource Search does not know yet; publish or register it first (for MCP tools: the server's server.json)");
+        }
         const f = forbidden(error);
         if (!f) throw error;
         // The primary resource belongs to another publisher: nothing was written.

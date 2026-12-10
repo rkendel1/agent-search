@@ -49,6 +49,7 @@ export const ROUTES: Route[] = [
   { method: "POST", pattern: /^\/v1\/retrieve$/, capability: "search.retrieve", input: (_m, _u, b) => b ?? {} },
   { method: "POST", pattern: /^\/v1\/discover$/, capability: "search.discover", input: (_m, _u, b) => b ?? {} },
   { method: "GET", pattern: /^\/v1\/resources\/([^/]+)$/, capability: "search.get", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  { method: "GET", pattern: /^\/v1\/capabilities\/([^/]+)$/, capability: "search.capability", input: (m, u) => ({ id: decodeURIComponent(m[1]!), ...(qp(u, "asOf") ? { asOf: qp(u, "asOf") } : {}) }) },
   {
     method: "GET",
     pattern: /^\/v1\/resources\/([^/]+)\/related$/,

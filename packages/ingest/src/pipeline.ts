@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServices, type JobService } from "@appport/services";
 import { LedgerError, scopeKeyOf, type IdentifierInput, type Network, type ObservationInput, type ResourceLedger, type ResourceType, type Viewer, type Visibility } from "@appport/search-core";
 import { isRetryable, type Retriever, type RetrievalFailure, type RetrievalResult } from "@appport/search-retrieval";
-import { DOCUMENT_ADAPTERS, appportFromDiscovery, htmlAdapter, discoverAppPort, type AdapterOutput, type AppPortVerification, type DocumentContext, type Finding, type FollowUpRule } from "./adapters/index.js";
+import { DOCUMENT_ADAPTERS, appportCapabilityRef, appportFromDiscovery, htmlAdapter, discoverAppPort, type AdapterOutput, type AppPortVerification, type DocumentContext, type Finding, type FollowUpRule } from "./adapters/index.js";
 import { isAllowed, parseRobots, type RobotsPolicy } from "./robots.js";
 
 /**
@@ -18,6 +18,7 @@ import { isAllowed, parseRobots, type RobotsPolicy } from "./robots.js";
 
 export const JOB_TYPE = "search.discovery.task";
 const CRAWLER_ID = "appport-search";
+const APPPORT_RETIRE_PREFIX = "appport:";
 export const PRODUCT_TOKEN = "AppPortSearchBot";
 /** Adapter identity of observations parsed from browser-rendered HTML. */
 export const BROWSER_HTML_ADAPTER = { id: "browser-html", version: "0.1.0" } as const;
@@ -173,6 +174,8 @@ export interface DiscoveryServiceOptions {
   ledger: ResourceLedger;
   retriever: Retriever;
   now?: () => Date;
+  /** Lifetime of an AppPort reference check before it reads "expired". Default 7 days. */
+  appportVerificationTtlMs?: number;
   /**
    * AppPort Services on the ledger's FeltDB, configured by the host with its AuthBoundry
    * authorizer. Omitted: a local instance with `trustedLocalJobs` (development and tests only).
@@ -190,6 +193,7 @@ export class DiscoveryService {
   readonly services: AppPortServices;
   readonly #retriever: Retriever;
   readonly #now: () => Date;
+  readonly #appportTtl: number | undefined;
   readonly #operator: DiscoveryServiceOptions["operator"];
   readonly #robots = new Map<string, Promise<RobotsPolicy>>();
 
@@ -197,6 +201,7 @@ export class DiscoveryService {
     this.ledger = options.ledger;
     this.#retriever = options.retriever;
     this.#now = options.now ?? (() => new Date());
+    this.#appportTtl = options.appportVerificationTtlMs;
     this.#operator = options.operator;
     this.services =
       options.services ??
@@ -699,7 +704,7 @@ export class DiscoveryService {
   }
 
   async #executeAppPort(task: DiscoveryTask, run: DiscoveryRun, viewer: Viewer, info: { lastAttempt: boolean; attempt: number }): Promise<void> {
-    const { result, retrievals } = await discoverAppPort(task.url, this.#retriever, run.network);
+    const { result, retrievals, manifest } = await discoverAppPort(task.url, this.#retriever, run.network);
     const first = retrievals[0];
     const last = retrievals.at(-1);
     if (!first || !last) {
@@ -724,9 +729,50 @@ export class DiscoveryService {
       origin: { kind: "retrieved", sourceKind: "crawler", sourceId: CRAWLER_ID },
       discovery: { runId: run.id, taskId: task.id, rule: task.rule, depth: task.depth },
     };
-    const output = appportFromDiscovery(result, context);
+    const output = appportFromDiscovery(result, context, { ...(manifest !== undefined ? { manifest } : {}), ...(this.#appportTtl !== undefined ? { verificationTtlMs: this.#appportTtl } : {}) });
+    // What this origin published before this discovery, read before recording it.
+    const before = result.state === "malformed" ? [] : await this.#publishedCapabilities(viewer, result.origin);
     const okRetrieval = (retrievals.find((x) => x.ok) ?? first) as RetrievalResult & { ok: true };
     await this.#recordOutput(task, run, viewer, output, { ...okRetrieval, ok: true } as never, { id: "appport-discovery", version: "0.1.0" }, undefined, await this.#cacheEntry(run, task.url), info, retrievals);
+    if (result.state !== "malformed" && result.origin) await this.#reconcileAppPortCapabilities(viewer, result, before, context.observedAt);
+  }
+
+  /** Ids of the capabilities an AppPort origin currently exposes, as the ledger records it. */
+  async #publishedCapabilities(viewer: Viewer, origin: string | undefined): Promise<string[]> {
+    if (!origin) return [];
+    const serviceId = await this.ledger.findByIdentifier(viewer, "service", { scheme: "appport-origin", value: origin });
+    if (!serviceId) return [];
+    const view = await this.ledger.describe(serviceId, viewer);
+    return view.relationships.outgoing.filter((r) => r.kind === "exposes").map((r) => r.to);
+  }
+
+  /**
+   * The authoritative manifest decides what an AppPort application currently offers. A
+   * capability it no longer publishes is retired (the ledger keeps every record of it); one
+   * that comes back is reactivated, but only if this crawler retired it, never a resource a
+   * publisher or an operator retired.
+   */
+  async #reconcileAppPortCapabilities(viewer: Viewer, result: Awaited<ReturnType<typeof discoverAppPort>>["result"], before: string[], at: string): Promise<void> {
+    const current = new Set<string>();
+    if (result.state !== "not-published") {
+      for (const cap of result.capabilities) {
+        const id = await this.ledger.findByIdentifier(viewer, "capability", { scheme: "capability-ref", value: appportCapabilityRef(result.origin!, cap.name, cap.version) });
+        if (id) current.add(id);
+      }
+    }
+    const reason = result.state === "not-published" ? "the application no longer publishes a public description" : "no longer in the application's published capabilities";
+    for (const id of before) {
+      if (current.has(id)) continue;
+      const view = await this.ledger.describe(id, viewer).catch(() => null);
+      if (view?.resource.status === "active") await this.ledger.retire(id, viewer, CRAWLER_ID, `${APPPORT_RETIRE_PREFIX} ${reason} (checked ${at})`);
+    }
+    for (const id of current) {
+      const { events } = await this.ledger.history(id, viewer);
+      const last = events.at(-1);
+      if (last?.to === "retired" && last.actor === CRAWLER_ID && last.reason?.startsWith(APPPORT_RETIRE_PREFIX)) {
+        await this.ledger.reactivate(id, viewer, CRAWLER_ID, `${APPPORT_RETIRE_PREFIX} published again (checked ${at})`);
+      }
+    }
   }
 }
 

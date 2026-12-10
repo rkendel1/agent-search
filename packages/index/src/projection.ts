@@ -1,13 +1,43 @@
 import { createHash } from "node:crypto";
 import type { ResourceLedger, ResourceView, Viewer } from "@appport/search-core";
-import { visibilityOfScope } from "@appport/search-core";
+import { VERIFICATION_DIMENSIONS, VERIFICATION_LABELS, visibilityOfScope } from "@appport/search-core";
 import { termFrequencies } from "./text.js";
 
 /** Bump when the projection or the analyzer changes: the index must then be rebuilt. */
-export const INDEX_FORMAT = 1;
+export const INDEX_FORMAT = 2;
 
 /** Identifier schemes in the order that best gives a resource's primary URL. */
 const URL_SCHEMES = ["a2a-agent-card", "openapi-document", "appport-origin", "mcp-endpoint", "api-endpoint", "url", "capability-ref"];
+
+/** One top-level input field, exactly as the input schema states it. Absent facts stay absent. */
+export interface SchemaField {
+  name: string;
+  required: boolean;
+  /** "body", "query", "path"... for HTTP operations; absent for JSON-Schema inputs. */
+  in?: string;
+  type?: string;
+  description?: string;
+}
+
+/**
+ * What a capability needs and offers, projected from its claims. Only stated facts:
+ * `authRequired` is absent when no source said, which is not "public".
+ */
+export interface CapabilityFacet {
+  kind?: string;
+  /** The protocol-level name: AppPort capability, MCP tool, OpenAPI operationId, A2A skill id. */
+  name?: string;
+  version?: string | number;
+  inputs: SchemaField[];
+  hasInputSchema: boolean;
+  hasOutputSchema: boolean;
+  authRequired?: boolean;
+  permissions?: string[];
+  effect?: string;
+  /** Media types accepted and returned, where the source states them. */
+  accepts: string[];
+  returns: string[];
+}
 
 /**
  * What the index holds about one resource. It is a projection of the ledger's
@@ -34,6 +64,12 @@ export interface IndexDoc {
   /** How the claims were obtained: http retrieval, browser rendering, publisher submission. */
   retrievalMethods: ("http" | "browser" | "submitted")[];
   labels: string[];
+  /**
+   * When each verified label lapses (ISO), or null when no check behind it expires. Readers
+   * drop a label whose time has passed, so expiry does not wait for the next projection.
+   */
+  labelExpiry: Record<string, string | null>;
+  capability?: CapabilityFacet;
   availability: string;
   publisherClaimed: boolean;
   lastObservedAt?: string;
@@ -45,6 +81,63 @@ export interface IndexDoc {
 
 const str = (v: unknown, max = 2000): string | undefined => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
 const strs = (v: unknown, max = 50): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, max) : []);
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Top-level fields of a JSON Schema object, or of the HTTP operation input shape the OpenAPI adapter records. */
+export function schemaFields(schema: unknown): SchemaField[] {
+  if (!isObj(schema)) return [];
+  const fromObject = (o: Record<string, unknown>, where?: string): SchemaField[] => {
+    if (!isObj(o["properties"])) return [];
+    const required = new Set(Array.isArray(o["required"]) ? o["required"].filter((x): x is string => typeof x === "string") : []);
+    return Object.entries(o["properties"]).slice(0, 100).map(([name, p]) => ({
+      name: name.slice(0, 200),
+      required: required.has(name),
+      ...(where ? { in: where } : {}),
+      ...(isObj(p) && typeof p["type"] === "string" ? { type: p["type"] } : {}),
+      ...(isObj(p) && typeof p["description"] === "string" ? { description: p["description"].slice(0, 500) } : {}),
+    }));
+  };
+  if (Array.isArray(schema["parameters"]) || isObj(schema["body"])) {
+    const params = (Array.isArray(schema["parameters"]) ? schema["parameters"] : []).filter(isObj).slice(0, 100).flatMap((p) =>
+      typeof p["name"] === "string"
+        ? [{ name: p["name"].slice(0, 200), required: p["required"] === true, ...(typeof p["in"] === "string" ? { in: p["in"] } : {}), ...(isObj(p["schema"]) && typeof p["schema"]["type"] === "string" ? { type: p["schema"]["type"] } : {}) }]
+        : [],
+    );
+    const body = isObj(schema["body"]) && isObj(schema["body"]["content"]) ? Object.values(schema["body"]["content"]).find(isObj) : undefined;
+    return [...params, ...(body ? fromObject(body, "body") : [])];
+  }
+  return fromObject(schema);
+}
+
+function mediaTypes(d: Record<string, unknown>): { accepts: string[]; returns: string[] } {
+  const accepts = new Set(strs(d["inputModes"]));
+  const returns = new Set(strs(d["outputModes"]));
+  const input = d["inputSchema"];
+  if (isObj(input) && isObj(input["body"]) && isObj(input["body"]["content"])) for (const k of Object.keys(input["body"]["content"])) accepts.add(k);
+  const output = d["outputSchema"];
+  if (d["capability.kind"] === "openapi-operation" && isObj(output)) for (const r of Object.values(output)) if (isObj(r)) for (const k of Object.keys(r)) if (k.includes("/")) returns.add(k);
+  return { accepts: [...accepts].slice(0, 20), returns: [...returns].slice(0, 20) };
+}
+
+export function capabilityFacet(d: Record<string, unknown>): CapabilityFacet {
+  const appport = isObj(d["appport.capability"]) ? d["appport.capability"] : undefined;
+  const name = str(appport?.["name"], 200) ?? str(d["mcp.tool"], 200) ?? str(d["openapi.operationId"], 200) ?? str(d["a2a.skill.id"], 200);
+  const version = typeof d["version"] === "number" || typeof d["version"] === "string" ? d["version"] : undefined;
+  const permissions = strs(d["appport.permissions"]);
+  return {
+    ...(str(d["capability.kind"], 100) ? { kind: str(d["capability.kind"], 100)! } : {}),
+    ...(name ? { name } : {}),
+    ...(version !== undefined ? { version } : {}),
+    inputs: schemaFields(d["inputSchema"]),
+    hasInputSchema: isObj(d["inputSchema"]),
+    hasOutputSchema: isObj(d["outputSchema"]),
+    ...(typeof d["auth.required"] === "boolean" ? { authRequired: d["auth.required"] } : {}),
+    ...(Array.isArray(d["appport.permissions"]) ? { permissions } : {}),
+    ...(str(d["appport.effect"], 50) ? { effect: str(d["appport.effect"], 50)! } : {}),
+    ...mediaTypes(d),
+  };
+}
 
 export function viewerForScope(scopeKey: string): Viewer {
   return { scopes: [visibilityOfScope(scopeKey)] };
@@ -99,6 +192,13 @@ export async function projectResource(ledger: ResourceLedger, resourceId: string
   const sourceKinds = [...new Set(claims.map((c) => c.source.kind))].sort();
   const retrievalMethods = [...new Set(claims.map((c) => methodOf(c.source)))].sort();
 
+  const capability = view.resource.type === "capability" ? capabilityFacet(d) : undefined;
+  const labelExpiry: Record<string, string | null> = {};
+  for (const dim of VERIFICATION_DIMENSIONS) {
+    const verified = Object.values(view.evidence.dimensions[dim].targets).filter((t) => t.state === "verified");
+    if (!verified.length) continue;
+    labelExpiry[VERIFICATION_LABELS[dim]] = verified.some((t) => !t.expiresAt) ? null : verified.map((t) => t.expiresAt!).sort().at(-1)!;
+  }
   const { terms, length } = termFrequencies([
     { text: title, weight: 3 },
     { text: tags.join(" "), weight: 2 },
@@ -107,6 +207,10 @@ export async function projectResource(ledger: ResourceLedger, resourceId: string
     { text: description ?? "", weight: 1 },
     { text: protocols.join(" "), weight: 1 },
     { text: view.resource.type.replace("_", " "), weight: 0.5 },
+    // What a capability takes and returns: field names, their descriptions, media types.
+    { text: capability ? capability.inputs.map((f) => `${f.name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ")} ${f.description ?? ""}`).join(" ") : "", weight: 0.75 },
+    { text: capability ? [...capability.accepts, ...capability.returns].join(" ") : "", weight: 1 },
+    { text: capability?.name ? capability.name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[._-]/g, " ") : "", weight: 2 },
   ]);
 
   const body: Omit<IndexDoc, "hash"> = {
@@ -126,6 +230,8 @@ export async function projectResource(ledger: ResourceLedger, resourceId: string
     sourceKinds,
     retrievalMethods,
     labels: view.evidence.labels,
+    labelExpiry,
+    ...(capability ? { capability } : {}),
     availability: view.evidence.availability,
     publisherClaimed: view.evidence.declaredBy.some((k) => k.startsWith("publisher:")),
     ...(view.lastObservedAt ? { lastObservedAt: view.lastObservedAt } : {}),

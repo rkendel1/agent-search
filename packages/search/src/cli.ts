@@ -39,6 +39,17 @@ Operate (as the operator; no key needed)
   status [--json]
   snippet                   Print the UI embed snippet
 
+Capabilities and AppPort (with a key; Search finds and describes, it never invokes or authorizes)
+  Find:     POST /v1/discover {"intent":"Create and send an invoice","types":["capability"]}
+            each result says why it matched (name, description, schema, related) and what was checked
+  Inspect:  GET  /v1/capabilities/<id>   contract, stated requirements, evidence, history, next steps
+  Use:      in your code, with AppPort: @appport/client discovers the application, the application's
+            authority grants, your code calls. A Search key is not a credential for any application.
+  Develop:  ${ENV.devLoopbackPorts}=<port,...> lets Search read AppPort apps on this machine: it adds
+            those ports and makes loopback (127.0.0.1, ::1) reachable on them and on 80/443.
+            Local development only; never set it on a shared or production server.
+  Guide:    docs/guides/appport-adoption.md; runnable: node examples/appport-adoption/walkthrough.mjs
+
 Global
   --data-dir <dir>          Data directory (default ./.appport-search, or ${ENV.dataDir})
   -h, --help
@@ -164,6 +175,9 @@ export async function main(argv: string[]): Promise<number> {
       out("Embed search in your own page (create a browser key for that page's origin):");
       out(uiSnippet(baseUrl(config)).replace(/^/gm, "  "));
       out();
+      out("Find capabilities by what they do, then use them through AppPort (see appport-search --help):");
+      out(`  curl -s ${baseUrl(config)}/v1/discover -H "authorization: Bearer $${ENV.apiKey}" -H 'content-type: application/json' -d '{"intent":"Create and send an invoice","types":["capability"]}'`);
+      out();
       out(`Next: appport-search start${dataDir ? ` --data-dir ${dataDir}` : ""}`);
     });
     return 0;
@@ -261,13 +275,12 @@ export async function main(argv: string[]): Promise<number> {
       out(`Started discovery run ${run.id} (${(await rt.discovery.tasks(run.id)).length} tasks)`);
       const wait = Number(values.wait ?? 0);
       if (wait > 0) {
+        // A worker in this process, for the wait only: it executes this run's jobs and projects the index.
         const worker = new SearchWorker(rt, { pollMs: 200 });
+        worker.start();
         const deadline = Date.now() + wait * 1000;
-        while (Date.now() < deadline && !(await rt.discovery.completeIfSettled(run.id))) {
-          await worker.tick();
-          await new Promise((r) => setTimeout(r, 200));
-        }
-        await worker.tick();
+        while (Date.now() < deadline && !(await rt.discovery.completeIfSettled(run.id))) await new Promise((r) => setTimeout(r, 200));
+        await worker.stop();
         await rt.projector.tick().catch(() => {});
         const tasks = await rt.discovery.tasks(run.id);
         out(`Run ${run.id}: ${JSON.stringify(summarizeRun(tasks))}`);

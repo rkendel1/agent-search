@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { a2aAdapter, apiCatalogAdapter, htmlAdapter, llmsTxtAdapter, mcpRegistryAdapter, mcpServerJsonAdapter, openApiAdapter, type AdapterOutput, type DocumentContext } from "../src/index.js";
+import { capabilityDigest, contractDigest } from "@appport/protocol";
+import { a2aAdapter, apiCatalogAdapter, appportFromDiscovery, htmlAdapter, llmsTxtAdapter, mcpRegistryAdapter, mcpServerJsonAdapter, mcpToolsAdapter, openApiAdapter, verifiedDefinition, type AdapterOutput, type DocumentContext } from "../src/index.js";
 import { A2A_03_CARD, A2A_1_CARD, API_CATALOG, HTML_PAGE, LLMS_TXT, MCP_REGISTRY_PAGE, OPENAPI_31, OPENAPI_YAML, SWAGGER_2 } from "./fixtures.js";
 
 const enc = (v: unknown) => new TextEncoder().encode(typeof v === "string" ? v : JSON.stringify(v));
@@ -161,4 +162,112 @@ test("HTML: title, description, JSON-LD and service-desc are extracted; scripts 
   assert.ok(org, "JSON-LD Organization observed");
   assert.deepEqual(o.followUps.map((f) => f.url), ["https://example.com/openapi.json"]);
   assert.ok(!o.followUps.some((f) => f.url.includes("should-never-run")));
+});
+
+// ------------------------------------------------------------------ AppPort contract facts
+
+function invoicingManifest(description = "Create an invoice.") {
+  const def = (name: string, d: string, input: object, output: object, extra: object = {}) => ({
+    name, versions: [1], latestVersion: 1, description: d, kind: "request", inputSchema: input, outputSchema: output, authorization: [], definitions: [{ version: 1, description: d, kind: "request", inputSchema: input, outputSchema: output, authorization: [], ...extra }],
+  });
+  return {
+    protocol: "appport/1",
+    application: { id: "dev.example.invoicing", name: "Invoicing", version: "1.0.0", description: "Invoices.", documentation: "https://docs.invoicing.example/" },
+    capabilities: [
+      def("invoice.create", description, { type: "object", required: ["amountCents"], properties: { amountCents: { type: "integer" } } }, { type: "object", properties: { id: { type: "string" } } }, { authorization: ["invoices.write"], effect: "consequential" }),
+      def("invoice.get", "Read an invoice.", { type: "object", required: ["id"], properties: { id: { type: "string" } } }, { type: "object" }),
+    ],
+    events: [],
+    transports: [{ kind: "http", endpoint: "/appport" }],
+  };
+}
+
+function discovery(manifest: ReturnType<typeof invoicingManifest>, statuses: Record<string, "verified" | "unresolved"> = {}) {
+  return {
+    state: "reference-verified" as const,
+    reasons: [],
+    origin: "https://invoicing.example",
+    application: { id: "dev.example.invoicing", name: "Invoicing", version: "1.0.0" },
+    contract: { digest: contractDigest(manifest), pin: "none" as const },
+    capabilities: manifest.capabilities.map((c) => {
+      const d = capabilityDigest(manifest as never, c.name, 1)!;
+      const status = statuses[c.name] ?? "verified";
+      return { name: c.name, version: 1, status, reasons: [], purposeUntrusted: c.description, digest: { claimed: d, ...(status === "verified" ? { recomputed: d } : {}) }, ...(status === "verified" ? { declared: { effect: "unstated", authorization: "unstated" as const, approval: "unstated" as const, idempotency: "unstated", preconditions: "unstated" as const } } : {}) };
+    }),
+    established: { publisherTrust: false as const, authorization: false as const, approval: false as const, invoked: false as const },
+    note: "",
+  };
+}
+
+test("AppPort: schemas are recorded from the checked manifest, one capability resource per capability, with expiring checks", () => {
+  const manifest = invoicingManifest();
+  const out = appportFromDiscovery(discovery(manifest) as never, ctx("https://invoicing.example"), { manifest, verificationTtlMs: 3600_000 });
+  const caps = out.observations.filter((o) => o.input.resourceType === "capability");
+  assert.equal(caps.length, 2, "two capabilities, two resources");
+  assert.notEqual(caps[0]!.input.identifiers[0]!.value, caps[1]!.input.identifiers[0]!.value);
+  const create = caps.find((o) => o.input.statements?.some((s) => s.predicate === "name" && s.value === "invoice.create"))!;
+  const v = (p: string) => create.input.statements?.find((s) => s.predicate === p)?.value;
+  assert.deepEqual(v("inputSchema"), manifest.capabilities[0]!.inputSchema);
+  assert.deepEqual(v("outputSchema"), manifest.capabilities[0]!.outputSchema);
+  assert.deepEqual(v("appport.permissions"), ["invoices.write"]);
+  assert.equal(v("appport.effect"), "consequential");
+  const get = caps.find((o) => o.input.statements?.some((s) => s.predicate === "name" && s.value === "invoice.get"))!;
+  assert.equal(get.input.statements?.find((s) => s.predicate === "appport.effect"), undefined, "an effect the manifest does not state is not invented");
+  const service = out.observations[0]!.input;
+  assert.equal(service.statements?.find((s) => s.predicate === "description")?.value, "Invoices.");
+  assert.ok(service.relationships?.some((r) => r.kind === "has_documentation"));
+  assert.equal(service.relationships?.filter((r) => r.kind === "exposes").length, 2);
+  for (const ver of out.verifications) assert.equal(ver.record.expiresAt, "2026-12-01T01:00:00.000Z", "a reference check expires");
+});
+
+test("AppPort: no schema is taken from bytes AppPort did not verify", () => {
+  const manifest = invoicingManifest();
+  // A tampered copy: same names, different schema. Its digest does not match what AppPort recomputed.
+  const tampered = invoicingManifest();
+  (tampered.capabilities[0]!.definitions[0]!.inputSchema as { required: string[] }).required = ["somethingElse"];
+  const d = discovery(manifest);
+  assert.equal(verifiedDefinition(tampered, d.capabilities[0]! as never), undefined);
+  const out = appportFromDiscovery(d as never, ctx("https://invoicing.example"), { manifest: tampered });
+  const create = out.observations.find((o) => o.input.statements?.some((s) => s.value === "invoice.create"))!;
+  assert.equal(create.input.statements?.find((s) => s.predicate === "inputSchema"), undefined);
+  // An unresolved reference gets no contract facts and no expiring "verified" check.
+  const unresolved = appportFromDiscovery(discovery(manifest, { "invoice.get": "unresolved" }) as never, ctx("https://invoicing.example"), { manifest });
+  const get = unresolved.observations.find((o) => o.input.statements?.some((s) => s.value === "invoice.get"))!;
+  assert.equal(get.input.statements?.find((s) => s.predicate === "inputSchema"), undefined);
+  const getCheck = unresolved.verifications.find((x) => x.identifiers[0]!.value.includes("invoice.get"))!;
+  assert.equal(getCheck.record.outcome, "failed");
+  assert.equal(getCheck.record.expiresAt, undefined);
+});
+
+// ------------------------------------------------------------------ MCP tools
+
+const TOOLS_LIST = {
+  jsonrpc: "2.0",
+  id: 1,
+  result: {
+    tools: [
+      { name: "get_forecast", title: "Weather forecast", description: "Get the weather forecast for a city.", inputSchema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] }, outputSchema: { type: "object", properties: { summary: { type: "string" } } }, annotations: { readOnlyHint: true } },
+      { name: "get_alerts", description: "Active weather alerts for a region.", inputSchema: { type: "object", properties: { region: { type: "string" } } } },
+      { description: "no name" },
+    ],
+  },
+};
+
+test("MCP tools: a server and its tools stay distinct; missing fields stay missing; the server must already exist", () => {
+  const out = mcpToolsAdapter.parse(enc(TOOLS_LIST), { ...ctx("https://weather.example/mcp"), origin: { kind: "submitted", publisherId: "pub_1" } });
+  assert.equal(out.status, "parsed");
+  assert.equal(out.observations[0]!.input.resourceType, "mcp_server");
+  assert.equal(out.observations[0]!.requireExisting, true, "a tool list never creates a server");
+  const tools = out.observations.slice(1);
+  assert.equal(tools.length, 2);
+  assert.ok(tools.every((t) => t.input.resourceType === "capability"));
+  assert.equal(out.observations[0]!.input.relationships?.filter((r) => r.kind === "exposes").length, 2);
+  assert.deepEqual(stmt(out, 1, "inputSchema"), TOOLS_LIST.result.tools[0]!.inputSchema);
+  assert.deepEqual(stmt(out, 1, "outputSchema"), TOOLS_LIST.result.tools[0]!.outputSchema);
+  assert.equal(stmt(out, 2, "outputSchema"), undefined, "no output schema is invented");
+  assert.equal(stmt(out, 2, "name"), "get_alerts", "without a title the tool name is used, not a fabricated title");
+  assert.deepEqual(stmt(out, 1, "mcp.annotations"), { readOnlyHint: true });
+  assert.ok(codes(out).includes("mcp-tools.tool-invalid"));
+  assert.equal(mcpToolsAdapter.parse(enc(TOOLS_LIST), { ...ctx("https://weather.example/mcp"), url: undefined } as never).status, "invalid", "the endpoint is required");
+  assert.equal(mcpToolsAdapter.parse(enc({ servers: [] }), ctx("https://weather.example/mcp")).status, "invalid");
 });

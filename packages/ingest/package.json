@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@appport/client": "1.2.0",
+    "@appport/protocol": "1.8.0",
     "@appport/search-core": "0.1.0",
     "@appport/search-retrieval": "0.1.0",
     "@appport/services": "0.23.0",

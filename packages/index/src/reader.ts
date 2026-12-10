@@ -37,6 +37,34 @@ export interface QueryFilters {
   sourceKinds?: string[];
   availability?: string[];
   publisherClaimed?: boolean;
+  /** Capabilities whose sources state that authentication is (true) or is not (false) required. Unknown matches neither. */
+  requiresAuth?: boolean;
+  /** Capabilities whose stated effect is one of these (AppPort: "observation", "consequential"). */
+  effects?: string[];
+  /** Capabilities that state they accept one of these media types (e.g. "text/csv"). */
+  accepts?: string[];
+  /** Capabilities that state they return one of these media types. */
+  returns?: string[];
+  /** capability.kind: appport-capability, mcp-tool, openapi-operation, a2a-skill. */
+  capabilityKinds?: string[];
+}
+
+const VERIFIED_LABELS = new Set(["ownership-verified", "endpoint-verified", "protocol-verified", "capability-verified", "independently-corroborated"]);
+
+/**
+ * A document's labels as of `now`: a verified label whose checks have all expired is dropped
+ * and reported as expired, and a resource left with no verified label reads "unverified".
+ */
+export function effectiveLabels(doc: Pick<StoredDoc, "labels" | "labelExpiry">, now: Date): { labels: string[]; expired: string[] } {
+  const t = now.toISOString();
+  const expired = Object.entries(doc.labelExpiry ?? {})
+    .filter(([label, until]) => until !== null && until <= t && doc.labels.includes(label))
+    .map(([label]) => label)
+    .sort();
+  if (!expired.length) return { labels: doc.labels, expired };
+  const labels = doc.labels.filter((l) => !expired.includes(l));
+  if (!labels.some((l) => VERIFIED_LABELS.has(l)) && !labels.includes("unverified")) labels.push("unverified");
+  return { labels, expired };
 }
 
 export interface QueryRequest {
@@ -51,6 +79,9 @@ export interface Hit {
   doc: StoredDoc;
   score: number;
   matchedTerms: string[];
+  /** Labels as of the query: see effectiveLabels. */
+  labels: string[];
+  expired: string[];
 }
 
 interface Partition {
@@ -74,8 +105,15 @@ export class IndexReader {
   #lastRefresh: string | null = null;
   #refreshing: Promise<void> | null = null;
 
-  constructor(ledger: ResourceLedger) {
+  readonly #now: () => Date;
+
+  constructor(ledger: ResourceLedger, options: { now?: () => Date } = {}) {
     this.#db = ledger.db;
+    this.#now = options.now ?? (() => new Date());
+  }
+
+  now(): Date {
+    return this.#now();
   }
 
   get generation(): number {
@@ -183,11 +221,16 @@ export class IndexReader {
     const labels = strArr(f.labels, "filters.labels");
     const sourceKinds = strArr(f.sourceKinds, "filters.sourceKinds");
     const availability = strArr(f.availability, "filters.availability");
+    const effects = strArr(f.effects, "filters.effects");
+    const accepts = strArr(f.accepts, "filters.accepts")?.map((x) => x.toLowerCase());
+    const returns = strArr(f.returns, "filters.returns")?.map((x) => x.toLowerCase());
+    const capabilityKinds = strArr(f.capabilityKinds, "filters.capabilityKinds");
+    if (f.requiresAuth !== undefined && typeof f.requiresAuth !== "boolean") throw new SearchError("INVALID_ARGUMENT", "filters.requiresAuth must be a boolean");
     const limit = request.limit ?? 10;
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new SearchError("INVALID_ARGUMENT", `limit must be an integer from 1 to ${MAX_LIMIT}`);
 
     const terms = [...new Set(tokenize(q))];
-    const fingerprint = createHash("sha256").update(JSON.stringify({ terms, types, f: { statuses, protocols, networks, labels, sourceKinds, availability, pc: f.publisherClaimed }, scopes: [...scopeKeys].sort() })).digest("hex").slice(0, 16);
+    const fingerprint = createHash("sha256").update(JSON.stringify({ terms, types, f: { statuses, protocols, networks, labels, sourceKinds, availability, pc: f.publisherClaimed, ra: f.requiresAuth, effects, accepts, returns, capabilityKinds }, scopes: [...scopeKeys].sort() })).digest("hex").slice(0, 16);
     let offset = 0;
     if (request.cursor !== undefined) {
       let c: { g: number; f: string; o: number };
@@ -212,12 +255,19 @@ export class IndexReader {
     } else {
       for (const p of parts) for (const [id, d] of p.docs) candidates.set(id, d);
     }
-    const pass = (d: StoredDoc) =>
+    const now = this.#now();
+    const media = (have: readonly string[] | undefined, want: string[]) => (have ?? []).some((m) => want.some((w) => m.toLowerCase() === w || m.toLowerCase().startsWith(`${w};`)));
+    const pass = (d: StoredDoc, eff: string[]) =>
       statuses.includes(d.status) &&
       (!types || types.includes(d.type)) &&
       (!protocols || d.protocols.some((x) => protocols.includes(x))) &&
       (!networks || networks.includes(d.network)) &&
-      (!labels || labels.every((l) => d.labels.includes(l))) &&
+      (!labels || labels.every((l) => eff.includes(l))) &&
+      (f.requiresAuth === undefined || d.capability?.authRequired === f.requiresAuth) &&
+      (!effects || (d.capability?.effect !== undefined && effects.includes(d.capability.effect))) &&
+      (!accepts || media(d.capability?.accepts, accepts)) &&
+      (!returns || media(d.capability?.returns, returns)) &&
+      (!capabilityKinds || (d.capability?.kind !== undefined && capabilityKinds.includes(d.capability.kind))) &&
       (!sourceKinds || d.sourceKinds.some((s) => sourceKinds.includes(s))) &&
       (!availability || availability.includes(d.availability)) &&
       (f.publisherClaimed === undefined || d.publisherClaimed === f.publisherClaimed);
@@ -227,7 +277,8 @@ export class IndexReader {
     const idf = new Map(terms.map((t) => [t, Math.log(1 + (N - df(t) + 0.5) / (df(t) + 0.5))]));
     const hits: Hit[] = [];
     for (const d of candidates.values()) {
-      if (!pass(d)) continue;
+      const eff = effectiveLabels(d, now);
+      if (!pass(d, eff.labels)) continue;
       let score = 0;
       const matched: string[] = [];
       for (const t of terms) {
@@ -237,7 +288,7 @@ export class IndexReader {
         score += idf.get(t)! * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * d.length) / avgdl)));
       }
       if (terms.length) score *= 0.5 + 0.5 * (matched.length / terms.length);
-      hits.push({ doc: d, score: Math.round(score * 1e6) / 1e6, matchedTerms: matched });
+      hits.push({ doc: d, score: Math.round(score * 1e6) / 1e6, matchedTerms: matched, labels: eff.labels, expired: eff.expired });
     }
     hits.sort((x, y) => y.score - x.score || x.doc.title.localeCompare(y.doc.title) || x.doc.resourceId.localeCompare(y.doc.resourceId));
     const page = hits.slice(offset, offset + limit);

@@ -25,6 +25,12 @@ export interface SearchConfig {
   verifierKey?: string;
   browser: { enabled: boolean; interaction: boolean; concurrency: number };
   worker: { concurrency: number; pollMs: number };
+  /**
+   * Local development only: loopback ports retrieval may reach (e.g. an AppPort application
+   * running on this machine). Empty by default: loopback and private addresses are refused.
+   * Environment only, so it is never left on by a copied config file.
+   */
+  devLoopbackPorts: number[];
   limits: {
     /** Default per-key request rate, per minute. */
     requestsPerMinute: number;
@@ -77,6 +83,7 @@ export const ENV = {
   browserConcurrency: "APPPORT_SEARCH_BROWSER_CONCURRENCY",
   workerConcurrency: "APPPORT_SEARCH_WORKER_CONCURRENCY",
   log: "APPPORT_SEARCH_LOG",
+  devLoopbackPorts: "APPPORT_SEARCH_DEV_LOOPBACK_PORTS",
   webProvider: "APPPORT_SEARCH_WEB_PROVIDER",
   webTermsAck: "APPPORT_SEARCH_WEB_TERMS_ACK",
   braveApiKey: "APPPORT_SEARCH_BRAVE_API_KEY",
@@ -95,6 +102,7 @@ const DEFAULTS: Omit<SearchConfig, "dataDir"> = {
   tenant: "default",
   browser: { enabled: false, interaction: false, concurrency: 2 },
   worker: { concurrency: 4, pollMs: 500 },
+  devLoopbackPorts: [],
   limits: { requestsPerMinute: 120, ingestRunsPerHour: 20, ingestMaxRequests: 50, browsePerHour: 30, webQueriesPerHour: 100, retrievePerHour: 60, maxBodyBytes: 64 * 1024 },
   log: "info",
   web: { timeoutMs: 8000, ratePerSecond: 1, concurrency: 4 },
@@ -170,6 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: { da
       concurrency: int(env[ENV.workerConcurrency], ENV.workerConcurrency, 1, 64) ?? file.worker?.concurrency ?? DEFAULTS.worker.concurrency,
       pollMs: file.worker?.pollMs ?? DEFAULTS.worker.pollMs,
     },
+    devLoopbackPorts: loopbackPorts(env[ENV.devLoopbackPorts]),
     limits: { ...DEFAULTS.limits, ...file.limits },
     log,
     web: webConfig(env, file),
@@ -223,4 +232,11 @@ export function initDataDir(dataDir: string, settings: FileConfig = {}): { creat
     created.push(secretsPath(dir));
   }
   return { created };
+}
+
+function loopbackPorts(v: string | undefined): number[] {
+  if (!v?.trim()) return [];
+  const ports = v.split(",").map((x) => Number(x.trim()));
+  if (ports.some((p) => !Number.isInteger(p) || p < 1 || p > 65535)) throw new ConfigError(`${ENV.devLoopbackPorts} must be a comma-separated list of ports`);
+  return [...new Set(ports)];
 }

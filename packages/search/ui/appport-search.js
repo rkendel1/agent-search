@@ -12,7 +12,10 @@
  * anyone who loads the page. All result text is inserted as text, never as HTML.
  *
  * Options: baseUrl, apiKey, limit, types, sources (["index"], ["web"] or both; web needs a
- * key with search.web), placeholder, onResults.
+ * key with search.web), placeholder, onResults, mode ("search", the default, or
+ * "capabilities": intent discovery of capabilities, with a detail view that walks through
+ * Discover, Inspect, Connect, Authorize and Use). The widget never connects to or invokes a
+ * discovered capability: Connect and Use are shown as code for the developer to run.
  */
 (function (root) {
   "use strict";
@@ -34,7 +37,16 @@
     ".aps .aps-chip.v{border-color:#2e8b57;color:#2e8b57}" +
     ".aps .aps-status{font-size:13px;color:#5b6475;margin:6px 0}" +
     ".aps .aps-error{color:#b3261e}" +
-    ".aps .aps-note{font-size:12px;color:#7a8191;margin-top:10px}";
+    ".aps .aps-note{font-size:12px;color:#7a8191;margin-top:10px}" +
+    ".aps .aps-chip.x{border-color:#b26a00;color:#b26a00}" +
+    ".aps .aps-inputs{font-size:12px;color:#36405a;margin:2px 0}" +
+    ".aps .aps-details{background:#fff;color:#2f5bd3;padding:2px 10px;margin-top:4px;font-size:12px}" +
+    ".aps .aps-panel{border:1px solid #d5dae3;border-radius:6px;padding:8px 12px;margin-top:6px;font-size:13px}" +
+    ".aps .aps-step{margin:8px 0}" +
+    ".aps .aps-step h4{margin:0 0 2px;font-size:13px}" +
+    ".aps .aps-step.off h4{color:#7a8191}" +
+    ".aps pre{background:#f5f7fa;border-radius:4px;padding:6px;overflow:auto;font-size:12px;margin:4px 0;white-space:pre-wrap}" +
+    ".aps ul{margin:2px 0;padding-left:18px}";
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -81,8 +93,82 @@
     (ev.sourceKinds || []).forEach(function (k) {
       chips.push({ text: "source: " + k });
     });
+    (ev.expired || []).forEach(function (l) {
+      chips.push({ text: l.replace("-verified", "") + " check expired", expired: true });
+    });
     if (!(ev.verified || []).length) chips.push({ text: "unverified" });
     return chips;
+  }
+
+  function pre(value) {
+    return el("pre", null, JSON.stringify(value, null, 2));
+  }
+
+  function list(items) {
+    var ul = el("ul");
+    items.forEach(function (t) {
+      ul.appendChild(el("li", null, t));
+    });
+    return ul;
+  }
+
+  function step(n, title, on) {
+    var d = el("div", "aps-step" + (on ? "" : " off"));
+    d.appendChild(el("h4", null, n + ". " + title));
+    return d;
+  }
+
+  /** The capability detail view. Text only; every value is inserted with textContent. */
+  function renderCapability(c) {
+    var panel = el("div", "aps-panel");
+    var s1 = step(1, "Discover", true);
+    s1.appendChild(el("div", null, "Found by Search in " + (c.providers.length ? c.providers.map(function (p) { return p.title + " (" + p.type + ")"; }).join(", ") : "no visible provider") + ". Discovery does not establish trust."));
+    panel.appendChild(s1);
+
+    var s2 = step(2, "Inspect", true);
+    if (c.description) s2.appendChild(el("div", null, "Publisher's description: " + c.description));
+    var inputs = c.contract.inputs || [];
+    s2.appendChild(el("div", null, inputs.length ? "Inputs: " + inputs.map(function (f) { return f.name + (f.required ? " (required)" : "") + (f.type ? ": " + f.type : ""); }).join(", ") : "Inputs: not stated"));
+    s2.appendChild(el("div", null, "Input schema" + (c.contract.inputSchema ? " (from " + c.contract.inputSchema.source.adapter + ")" : ": not stated")));
+    if (c.contract.inputSchema) s2.appendChild(pre(c.contract.inputSchema.value));
+    s2.appendChild(el("div", null, "Output schema" + (c.contract.outputSchema ? " (from " + c.contract.outputSchema.source.adapter + ")" : ": not stated")));
+    if (c.contract.outputSchema) s2.appendChild(pre(c.contract.outputSchema.value));
+    s2.appendChild(el("div", null, "Checked:"));
+    s2.appendChild(list(c.evidence.checked.length ? c.evidence.checked : ["nothing has been checked independently"]));
+    s2.appendChild(el("div", null, "Not checked:"));
+    s2.appendChild(list(c.evidence.notChecked));
+    if (c.history.events.length) {
+      s2.appendChild(el("div", null, "History:"));
+      s2.appendChild(list(c.history.events.map(function (e) { return e.at + " " + e.kind + (e.reason ? ": " + e.reason : ""); })));
+    }
+    panel.appendChild(s2);
+
+    var n = c.next || {};
+    var viaAppPort = n.via === "appport" && n.available;
+    var s3 = step(3, "Connect", viaAppPort);
+    if (viaAppPort) {
+      s3.appendChild(el("div", null, "Run in your code with AppPort (this page does not connect):"));
+      s3.appendChild(el("pre", null, 'import { AppPort } from "@appport/client";\nimport { createHttpTransport } from "@appport/transport-http";\nconst app = await AppPort.discover({ origin: ' + JSON.stringify(n.target.origin) + ", transports: { http: createHttpTransport } });\nconst manifest = await app.load(); // compare with compareContract() from @appport/search/appport"));
+    } else {
+      s3.appendChild(el("div", null, "Not available through AppPort: " + (n.reason || "unknown")));
+    }
+    panel.appendChild(s3);
+
+    var s4 = step(4, "Authorize", viaAppPort);
+    var perms = c.requirements.permissions ? c.requirements.permissions.value : null;
+    s4.appendChild(el("div", null, perms && perms.length ? "Required permissions (stated by the application): " + perms.join(", ") : "Required permissions: not stated"));
+    s4.appendChild(el("div", null, c.requirements.authority));
+    panel.appendChild(s4);
+
+    var s5 = step(5, "Use", viaAppPort);
+    if (viaAppPort) {
+      s5.appendChild(el("pre", null, "await app.call(" + JSON.stringify(n.target.capability) + ", input, { invocation: { grantRef } });"));
+      s5.appendChild(el("div", null, "An explicit call from your code. Search never invokes capabilities."));
+    } else {
+      s5.appendChild(el("div", null, "No AppPort invocation path: " + (n.reason || "unknown")));
+    }
+    panel.appendChild(s5);
+    return panel;
   }
 
   function mount(target, options) {
@@ -101,7 +187,8 @@
     var input = el("input");
     input.type = "search";
     input.name = "q";
-    input.placeholder = options.placeholder || "Search agents, APIs, MCP servers, documents…";
+    var capabilityMode = options.mode === "capabilities";
+    input.placeholder = options.placeholder || (capabilityMode ? "What do you need to do? e.g. Send an invoice" : "Search agents, APIs, MCP servers, documents…");
     input.setAttribute("aria-label", "Search");
     input.maxLength = 512;
     var button = el("button", null, "Search");
@@ -133,6 +220,28 @@
       }
     }
 
+    function request(method, path, body, signal) {
+      return fetch(base + path, {
+        method: method,
+        headers: Object.assign({ authorization: "Bearer " + options.apiKey }, body ? { "content-type": "application/json" } : {}),
+        body: body ? JSON.stringify(body) : undefined,
+        signal: signal,
+      }).then(function (res) {
+        return res.text().then(function (text) {
+          var json = null;
+          try {
+            json = text ? JSON.parse(text) : null;
+          } catch (e) {}
+          if (!res.ok) {
+            var err = new Error((json && json.error && json.error.message) || "HTTP " + res.status);
+            err.code = json && json.error && json.error.code;
+            throw err;
+          }
+          return json;
+        });
+      });
+    }
+
     function render(r) {
       var li = el("li");
       var href = safeHref(r.url);
@@ -151,10 +260,35 @@
         meta.appendChild(el("span", "aps-chip", p));
       });
       provenance(r).forEach(function (c) {
-        meta.appendChild(el("span", "aps-chip" + (c.verified ? " v" : ""), c.text));
+        meta.appendChild(el("span", "aps-chip" + (c.verified ? " v" : c.expired ? " x" : ""), c.text));
       });
       if (r.status && r.status !== "active") meta.appendChild(el("span", "aps-chip", r.status));
+      if (r.evidence && r.evidence.observed && r.evidence.observed.availability !== "unknown") meta.appendChild(el("span", "aps-chip", r.evidence.observed.availability));
+      if (r.match) meta.appendChild(el("span", "aps-chip", "match: " + r.match.kind + " · " + Math.round(r.match.coverage * 100) + "% of terms"));
       li.appendChild(meta);
+      if (r.type === "capability") {
+        if (r.providers && r.providers.length) li.appendChild(el("div", "aps-inputs", "Provided by " + r.providers.map(function (p) { return p.title; }).join(", ")));
+        var req = ((r.capability && r.capability.inputs) || []).filter(function (f) { return f.required; });
+        li.appendChild(el("div", "aps-inputs", r.capability && r.capability.hasInputSchema ? (req.length ? "Required inputs: " + req.map(function (f) { return f.name; }).join(", ") : "No required inputs") : "Inputs: not stated"));
+        var details = el("button", "aps-details", "Details");
+        details.type = "button";
+        details.addEventListener("click", function () {
+          var open = li.querySelector(".aps-panel");
+          if (open) return li.removeChild(open);
+          details.disabled = true;
+          request("GET", "/v1/capabilities/" + encodeURIComponent(r.id))
+            .then(function (c) {
+              li.appendChild(renderCapability(c));
+            })
+            .catch(function (e) {
+              li.appendChild(el("div", "aps-panel aps-error", "Could not load details: " + e.message));
+            })
+            .then(function () {
+              details.disabled = false;
+            });
+        });
+        li.appendChild(details);
+      }
       list.appendChild(li);
     }
 
@@ -163,31 +297,12 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       state.controller = controller;
       setBusy(true);
-      var body = { q: state.q, limit: limit };
-      if (options.types) body.types = options.types;
-      if (options.sources) body.sources = options.sources;
+      var body = capabilityMode ? { intent: state.q || " ", limit: limit, types: options.types || ["capability"] } : { q: state.q, limit: limit };
+      if (!capabilityMode && options.types) body.types = options.types;
+      if (!capabilityMode && options.sources) body.sources = options.sources;
+      if (capabilityMode && options.filters) body.filters = options.filters;
       if (append && state.cursor) body.cursor = state.cursor;
-      return fetch(base + "/v1/search", {
-        method: "POST",
-        headers: { authorization: "Bearer " + options.apiKey, "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal: controller ? controller.signal : undefined,
-      })
-        .then(function (res) {
-          return res.text().then(function (text) {
-            var json = null;
-            try {
-              json = text ? JSON.parse(text) : null;
-            } catch (e) {}
-            if (!res.ok) {
-              var msg = (json && json.error && json.error.message) || "HTTP " + res.status;
-              var err = new Error(msg);
-              err.code = json && json.error && json.error.code;
-              throw err;
-            }
-            return json;
-          });
-        })
+      return request("POST", capabilityMode ? "/v1/discover" : "/v1/search", body, controller ? controller.signal : undefined)
         .then(function (data) {
           if (!append) {
             list.textContent = "";

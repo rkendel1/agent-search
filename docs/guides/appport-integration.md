@@ -16,7 +16,7 @@ The manifest lists exactly the capabilities this instance serves. `search.browse
 
 | Capability | Effect | Permission |
 |---|---|---|
-| `search.query`, `search.discover`, `search.get`, `search.related` | observation | `search.read` |
+| `search.query`, `search.discover`, `search.capability`, `search.get`, `search.related` | observation | `search.read` |
 | `search.ingest` | consequential (starts network work and writes the ledger) | `search.ingest` |
 | `search.ingestion.status` | observation | `search.ingest` |
 | `search.browse` | consequential (fetches from the network; writes the ledger only with `record: true` + `search.ingest`) | `search.browse` |
@@ -38,6 +38,7 @@ The response is an AppPort envelope (`ok`, `output` or `error`). The error codes
 - **It never invokes a discovered capability.** It never connects to a discovered MCP server, and never sends credentials to an endpoint found in results. Results are descriptions with evidence, not handles.
 - **It never treats a listing as permission.** A result labelled `self-declared` / `unverified` (most results) is exactly that.
 - **It hands nothing on implicitly.** An agent that wants to use a discovered capability must take the description to its own AppPort host. That host connects through AppPort, and the user's authorization system (AuthBoundry, where deployed) decides whether the call may happen. Search plays no part in that decision.
+- **It shows the way, and stops there (Slice 5).** `search.capability` returns what to continue with in AppPort: origin, application id, capability, version and digest. `@appport/search/appport` compares that record with a manifest the developer loaded. Connecting, authority and the call are the developer's, with `@appport/client` and the application's authority. See [the adoption guide](appport-adoption.md) and [ADR 0006](../adr/0006-capability-discovery-and-appport-adoption.md).
 
 ## Authorization inside Search
 
