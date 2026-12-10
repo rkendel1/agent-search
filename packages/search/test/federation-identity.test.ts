@@ -289,7 +289,11 @@ test("3-4: B registers A through the network path; the presented key is not trus
   const p = await peer();
   assert.equal(p.trust.candidate.fingerprint, fp1);
   assert.equal(p.trust.keys.length, 0, "fetching a key trusts nothing");
-  assert.equal((await call(httpB.url, "POST", `/v1/admin/peers/${peerId}/trust`, bAdmin, { action: "approve", fingerprint: fp1.replace(/.$/, "0") })).status, 403);
+  // A fingerprint that differs from fp1 in its last hex digit. (Replacing the digit with a fixed "0"
+  // was not a different fingerprint in 1 of 16 runs, when fp1 already ended in "0".)
+  const wrong = fp1.replace(/.$/, (c) => (c === "0" ? "1" : "0"));
+  assert.notEqual(wrong, fp1);
+  assert.equal((await call(httpB.url, "POST", `/v1/admin/peers/${peerId}/trust`, bAdmin, { action: "approve", fingerprint: wrong })).status, 403);
   const t = await trust({ action: "approve", fingerprint: fp1 });
   assert.equal(t.peer.trust.state, "trusted");
   assert.equal(t.peer.trust.keys[0].kid, kid1);

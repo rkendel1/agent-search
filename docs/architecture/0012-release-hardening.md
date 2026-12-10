@@ -201,6 +201,81 @@ These held in review and have tests:
 - API-key secrets shown once;
 - SSRF and redirect-identity protection in retrieval.
 
+## 3. Repeat runs
+
+### 3.1 Runs on the code commit `74a6db9`
+
+Run by `node scripts/repeat-runs.mjs` in a fresh clone after `release:check` built it.
+Environment: Node 24.22.3, linux/x64, 4 vCPU, shared cloud container, AuthBoundry checkout
+present. Every run is sequential; nothing is retried.
+
+| Group | Command | Runs | Passed | Duration per run | Tests per run | Skips |
+|---|---|---|---|---|---|---|
+| Full suite | `npm test` | 3 | 3 | 532–547 s | 374: 373 pass, 1 skipped | the optional external-CDP-engine test |
+| Two installations | `node --test --test-concurrency=1 dist/test/federation.test.js dist/test/federation-identity.test.js` | 8 | **7** | 86–90 s | 19 | none |
+| Rotation during sync | `node --test --test-name-pattern rotation dist/test/federation-signing.test.js` (ingest) | 3 | 3 | 0.5–0.7 s | 4 | none |
+| Restart during sync | ingest "interrupted page" + search `operations.test` "SIGTERM" | 3 | 3 | 13–14 s | 2 | none |
+| Shared database, concurrent start | `node --test dist/test/shared-identity.test.js` | 3 | 3 | 11–12 s | 5 | none |
+
+**Two-installation run 6 failed**, on 1 of 19 tests:
+
+> `federation-identity.test.ts` "3-4: B registers A through the network path; the presented key is
+> not trusted until the operator approves its fingerprint".
+
+### 3.2 The intermittent failure: cause and fix
+
+The runner did not keep that run's output, so the failure was reproduced instead.
+The fix to that is described below.
+
+- **Reproduction.** Tests 1-2 and 3-4 on their own, in a loop: run 4 of 30 failed at
+  `assert.equal(status, 403)`, with 200 received.
+- **Cause: the test, not the product.** The test proves that approving a *wrong* fingerprint
+  is refused. It built the wrong fingerprint as `fp1.replace(/.$/, "0")`. The peer's key is
+  random, so in 1 of 16 runs `fp1` already ends in `0`. The "wrong" fingerprint was then
+  the right one, and the approval correctly succeeded.
+- **Evidence.** The unchanged test was rerun with one added line that logs the last hex digit
+  of `fp1`. Of 40 runs, all 4 failures had `fp1` ending in `0`, and none of the 36
+  passing runs did. That is the predicted rate of 1 in 16, and a perfect correlation.
+- **Fix.** The wrong fingerprint now always changes the last digit (`0` becomes `1`, anything else becomes `0`).
+  The test also asserts that it differs from `fp1`. The 403 assertion itself is unchanged.
+  The browser test already did this (`ui-federation.test.ts`).
+- **No product change.** The product refused every wrong fingerprint it was given. No
+  assertion was loosened, nothing is retried, and nothing is skipped.
+
+`scripts/repeat-runs.mjs --logs <dir>` now keeps every run's complete output, so a future
+failure can be diagnosed from the run that showed it.
+
+RERUN_SUMMARY
+
+### 3.3 Retry helpers do not hide failures
+
+Every wait helper in the suites (`until`, `syncUntil`, `eventually`, `settled…`) does the same
+thing:
+
+1. polls one asynchronous condition up to a deadline;
+2. throws "timed out waiting for …" with the last observed value.
+
+None of them retries an assertion or a whole test. The assertions after a wait run once.
+`syncUntil` waits only while a sync is `skipped`, which means another sync of that peer holds the
+lease. Any other outcome is returned and asserted.
+
+### 3.4 Committed browser test
+
+`packages/search/test/ui-federation.test.ts` drives the operator federation page in Chromium.
+It has 7 tests:
+
+- the page shows the network identity and the five distinctions, and never private key material;
+- registering a peer trusts nothing; a wrong fingerprint is refused; the right one is approved;
+- a signed record is held for review with its signing key, then approved; searchers see
+  signature, provenance and publisher kept apart;
+- a planned rotation on A appears as a linked candidate;
+- suspending and resuming trust;
+- removing and re-adding the peer;
+- B's own planned rotation from the page, with no page errors anywhere in the journey.
+
+It runs in `npm test`. The "browser tests (Chromium)" gate of `release:check` fails unless the
+first and last of these passed.
+
 ## 4. Configuration and operations
 
 ### 4.1 Configuration
@@ -286,3 +361,144 @@ a message naming the setting, and never listen.
 - License: Apache-2.0, in the root and in every package. **The appendix copyright line is the
   template text, "Copyright [yyyy] [name of copyright owner]". The maintainer must fill it in
   before publishing.**
+
+## 8. Performance
+
+Method: the existing benchmarks, unchanged except for the two corrections below. The environment
+was Node 24.22.3, linux/x64, 4 vCPU, on a shared cloud container. Raw outputs and commands are in
+[`benchmarks/release-0.1.0/`](../../benchmarks/release-0.1.0/).
+
+The release candidate (`cur`) was compared with Slice 10 (`b3a0d01`, `base`) on the same machine.
+Runs were interleaved, three of each, one at a time, with nothing else running. Ranges below are
+the minimum and maximum of the three runs.
+
+**Benchmarks that no longer ran.** Two benchmarks had been failing since Slice 10, and nothing
+ran them, so nobody noticed:
+
+- `federation-sync.mjs` computed record revisions with `updatedAt`, which Slice 10 excludes;
+  every record was rejected as `revision-mismatch`;
+- `capability-discovery.mjs` published an MCP `server.json` without a proven origin, which Slice
+  10 refuses.
+
+Both now follow the rules the tests use. The product was right in both cases.
+
+| Measure (memory store) | `base` (Slice 10) | `cur` (release candidate) |
+|---|---|---|
+| `discover`, intent only, p50 / p95 (200 queries) | 1.79–2.85 / 2.6–4.0 ms | 1.75–2.42 / 2.6–5.6 ms |
+| `capability` detail p50 | 0.67–1.01 ms | 0.65–0.99 ms |
+| Index rebuild, 2 110 documents | 16.1–18.7 s | 16.4–18.8 s |
+| Crawl of 90 local documents | 2.7–3.1 s | 2.9–3.2 s |
+| Federation no-op sync (nothing new) | 3.0–4.6 ms | 5.0–5.9 ms |
+| Federation sync, 10 records | 2.8–4.5 ms/record | 3.3–5.0 ms/record |
+| Federation backlog, 1 000 records (2 worker passes) | 1.6–1.9 s | 1.8–2.8 s |
+| Six-peer pass (2 unavailable) | 161–185 ms | 143–237 ms |
+
+Readings:
+
+- **Search and discovery: no measurable change.** The Slice 6 report's 0.92 ms discover p50
+  was measured in a different, faster container. It cannot be compared with these numbers,
+  which were measured side by side.
+- **Federation receiving is slower, by about 1–2 ms per sync and up to about 40 % on a large
+  backlog.** This is measured, not hidden. It is the expected cost of this release's audit
+  fixes, which add version-checked network writes, tombstone ordering and the page byte budget.
+  That attribution was not profiled. The absolute cost stays small and bounded per sync. It was
+  not tuned, because this milestone adds no optimizations.
+
+Signing (Slice 10 benchmark, rerun on `74a6db9`; federation code is unchanged since):
+
+| Measure | memory | disk |
+|---|---|---|
+| Sign one record / verify one record | ~63 / ~133 µs | same (CPU only) |
+| 10 signed records received | 6.1 ms/record | 11.9 ms/record |
+| 1 000 signed records received (2 syncs) | 3.4 s | 8.5 s |
+| 500 invalid signatures under load | 500 rejected, 0 applied, 0.5 ms each | 500 rejected, 0 applied, 1.75 ms each |
+| Size overhead of a signature | ~160 bytes per record | — |
+
+Publication and verification scheduling (memory): a gated tick costs 0.0–0.1 ms at 2 000
+publications. A full scan costs 20.7 ms (publications) and 14.2 ms (verification) at 2 000.
+
+The general web search benchmark (`benchmarks/web`) needs a live provider subscription. It was
+not run.
+
+### 8.1 Bounded limits
+
+Every loop that touches a peer or the network has a fixed bound. The defaults, all in code:
+
+| Limit | Default |
+|---|---|
+| Records per page served / largest page size requested | 50 / 100 |
+| Bytes of one exported record | 256 KiB (claims trimmed to fit) |
+| Bytes of one served page | 1 MiB (always at least one record) |
+| Bytes of one page read from a peer | 2 MiB |
+| Pages per sync / peers per worker pass | 5 / 10 |
+| Peers per installation | 100 |
+| Capabilities / claims per record | 200 / 100 (16 KiB each) |
+| Sync interval, failure backoff | 15 min; 1 min doubling to 6 h |
+| Peer request timeout, sync lease | 15 s, 5 min |
+| Search and discover page size | ≤ 50 |
+| Shutdown drain | 30 s, then exit 1 |
+
+## 9. Release-candidate validation script
+
+`npm run release:check` (`scripts/release-check.mjs`) runs every gate on the current checkout and
+reports each one as passed, failed or skipped, with its command and duration. `--report <file>`
+writes the same data as JSON. It never publishes, tags or pushes.
+
+- Exit status is nonzero on any failed gate and on any skipped gate.
+- A skip is never reported as a pass. The only way past a skip is
+  `--accept-skip <gate>`, which the verdict shows as "RELEASE CANDIDATE WITH ACCEPTED SKIPS" and
+  lists by name.
+- The publish workflow uses that for one gate, `authboundry-conformance`, because the runner has
+  no AuthBoundry checkout. The checklist therefore requires the full local run on the same
+  commit first.
+- A skipped test counts as a skipped gate unless it is on the optional list. The only optional
+  test is the external-CDP-engine check, which needs an engine the release does not use.
+
+Gates:
+
+1. Node ≥ 24.
+2. Clean tree before the run.
+3. `npm ci`.
+4. Build.
+5. Full test suite.
+6. AuthBoundry conformance ran.
+7. No other skipped tests.
+8. Browser tests ran in Chromium.
+9. Contract snapshot and federation vectors.
+10. Federation two-installation e2e.
+11. Pack smoke.
+12. Upgrade proof from `b3a0d01`.
+13. Upgrade proof from `af8d68e`.
+14. Publish dry run.
+15. `npm audit` (runtime dependencies, high and above).
+16. Clean tree after the run (nothing generated).
+17. No leftover worktrees.
+
+## 10. Documentation labels
+
+User-facing documentation says what is tested, untested, experimental, unsupported or planned:
+
+- the [release notes](../release-notes/0.1.0.md) table;
+- the [compatibility](../operations/compatibility.md) matrix, with tested, declared and
+  not-tested columns;
+- [keys and identity](../operations/keys-and-identity.md), with a status per topology;
+- [configuration](../operations/configuration.md);
+- the deployment guide's storage-mode table (remote: "implemented, not tested").
+
+The README and STATUS no longer say "private (unpublished)". They say "release candidate, not yet
+published".
+
+## 11. Non-goals kept
+
+No Slice 11 feature was added. Every code change in this milestone does one of these:
+
+- fixes a defect;
+- refuses an unsafe state;
+- adds validation, tests or release tooling.
+
+New user-visible behavior is limited to:
+
+- the CLI commands `help` and `version`;
+- the startup refusals listed in [configuration](../operations/configuration.md);
+- the `signing` readiness check;
+- the operator-facing custody states.

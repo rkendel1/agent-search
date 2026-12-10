@@ -88,8 +88,12 @@ const { apiKey } = await publishing.enrollPublisher({ name: "Bench MCP", operato
 const session = await publishing.authenticate(apiKey.secret);
 t = performance.now();
 for (let v = 0; v < N.servers; v++) {
-  const endpoint = `https://mcp${v}.example/mcp`;
-  await publishing.submitDocument(session, { adapter: "mcp-server-json", body: JSON.stringify({ name: `io.example/s${v}`, description: `Server ${v}`, version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] }) });
+  const origin = `https://mcp${v}.example`;
+  const endpoint = `${origin}/mcp`;
+  // Since Slice 10 a declared endpoint identifies nothing: the server.json must come from an origin
+  // the publisher has proven. The proof is recorded directly, as the tests do for https origins.
+  await ledger.recordOriginProof({ publisherId: session.publisher.id, origin, status: "verified", method: "benchmark-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "benchmark" });
+  await publishing.submitDocument(session, { adapter: "mcp-server-json", body: JSON.stringify({ name: `io.example/s${v}`, description: `Server ${v}`, version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] }), url: `${origin}/server.json` });
   await publishing.submitDocument(session, { adapter: "mcp-tools", body: JSON.stringify(tools(v)), url: endpoint });
 }
 const publishMs = ms(t);
