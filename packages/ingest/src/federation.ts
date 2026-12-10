@@ -5,6 +5,7 @@ import { DueWatermark, NEVER } from "./due.js";
 import type { PublicationRecord } from "./publications.js";
 import type { VerificationService } from "./verification.js";
 import {
+  KeyCustodyError,
   MemoryKeyCustody,
   SIGNATURE_ALGORITHMS,
   SignatureError,
@@ -64,7 +65,7 @@ const PUBLIC: Viewer = { scopes: [{ scope: "public" }] };
 const NOT_EXPORTED = /^(retrieval|http\.|federation\.)/;
 const EXPORTED_STATES = new Set(["published", "retired", "suspended"]);
 
-export type FederationErrorCode = "INVALID_INPUT" | "NOT_FOUND" | "CONFLICT" | "FORBIDDEN" | "federation.CURSOR_EXPIRED" | "federation.INVALID_CURSOR" | "federation.SIGNING_KEY_MISSING";
+export type FederationErrorCode = "INVALID_INPUT" | "NOT_FOUND" | "CONFLICT" | "FORBIDDEN" | "federation.CURSOR_EXPIRED" | "federation.INVALID_CURSOR" | "federation.SIGNING_KEY_MISSING" | "federation.KEY_MISMATCH" | "federation.KEY_CUSTODY_FOREIGN" | "federation.KEY_CUSTODY_UNAVAILABLE";
 
 export class FederationError extends Error {
   constructor(
@@ -260,6 +261,7 @@ export class FederationFeed {
   readonly #custody: KeyCustody;
   #ready: Promise<NetworkRecord> | null = null;
   #identityReady: Promise<IdentityDocument> | null = null;
+  #claimed: Promise<void> | null = null;
 
   constructor(options: { ledger: ResourceLedger; now?: () => Date; limits?: Partial<FederationLimits>; networkName?: string; custody?: KeyCustody }) {
     this.#ledger = options.ledger;
@@ -307,13 +309,18 @@ export class FederationFeed {
     const n = await this.network();
     if (n.identity) return n.identity;
     this.#identityReady ??= (async () => {
+      const custody = await this.#custodyReady();
       const k = generateSigningKey();
-      await this.#custody.put(k.kid, k.privateKey);
+      await this.#custodyCall(() => custody.put(k.kid, k.privateKey));
       const at = this.#now().toISOString();
       const key: IdentityKey = { kid: k.kid, alg: "Ed25519", publicKey: k.publicKey, fingerprint: k.fingerprint, status: "active", activatedAt: at };
       const doc = signIdentity({ type: "appport-search-network-identity", v: 1, networkId: n.networkId, name: n.name, seq: 1, issuedAt: at, algorithms: [...SIGNATURE_ALGORITHMS], currentKid: k.kid, keys: [key] }, { kid: k.kid, privateKey: k.privateKey });
       const won = await this.#writeIdentity(null, doc, { at, by: "system", action: "key.created", kid: k.kid, detail: `first signing key ${k.fingerprint}` });
-      return won ?? (await this.network()).identity!;
+      if (won) return won;
+      // Another process created the identity first: the database's document is authoritative.
+      // This key was never published; it must not linger in custody.
+      await custody.remove(k.kid).catch(() => undefined);
+      return (await this.network()).identity!;
     })().finally(() => {
       this.#identityReady = null;
     });
@@ -340,29 +347,78 @@ export class FederationFeed {
     throw new FederationError("CONFLICT", "the identity changed while this operation ran; retry");
   }
 
+  /**
+   * Key custody, bound to this database's network. The network id lives in the database (one
+   * insert-if-absent record), so every process sharing the database agrees on it; custody that
+   * belongs to another network is refused, never used or overwritten.
+   */
+  async #custodyReady(): Promise<KeyCustody> {
+    const n = await this.network();
+    this.#claimed ??= this.#custodyCall(() => this.#custody.claim(n.networkId)).catch((e) => {
+      this.#claimed = null;
+      throw e;
+    });
+    await this.#claimed;
+    return this.#custody;
+  }
+
+  async #custodyCall<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof KeyCustodyError) throw new FederationError(e.problem === "foreign" ? "federation.KEY_CUSTODY_FOREIGN" : "federation.KEY_CUSTODY_UNAVAILABLE", `${e.message}. Signed federation is unavailable until this is fixed.`);
+      throw e;
+    }
+  }
+
   /** The current signing key from custody, checked against the document. Never generates one. */
   async #signer(): Promise<{ kid: string; privateKey: import("node:crypto").KeyObject; doc: IdentityDocument }> {
     const doc = await this.identity();
-    const privateKey = await this.#custody.get(doc.currentKid);
+    const custody = await this.#custodyReady();
+    const privateKey = await this.#custodyCall(() => custody.get(doc.currentKid));
     const current = doc.keys.find((k) => k.kid === doc.currentKid)!;
-    if (!privateKey || publicKeyOf(privateKey) !== current.publicKey) {
-      throw new FederationError("federation.SIGNING_KEY_MISSING", `this installation's signing key ${doc.currentKid} is not in key custody (${this.#custody.kind}); signed federation is unavailable. Restore the key file from backup, or run \`federation key recover\` (peers must then approve the new key).`);
+    if (!privateKey) {
+      throw new FederationError("federation.SIGNING_KEY_MISSING", `this installation's signing key ${doc.currentKid} is not in key custody (${custody.kind}: ${custody.location}); signed federation is unavailable. If another process or host signs for this network, point APPPORT_SEARCH_FEDERATION_KEY_FILE at the same key file. Otherwise restore the key file from backup. Only if the key is truly lost, run \`federation key recover\` (every peer must then approve the new key).`);
+    }
+    if (publicKeyOf(privateKey) !== current.publicKey) {
+      throw new FederationError("federation.KEY_MISMATCH", `key custody (${custody.location}) holds a different key under ${doc.currentKid} than this network's identity document names; it is refused. Restore the matching key file from backup. Nothing was signed.`);
     }
     return { kid: doc.currentKid, privateKey, doc };
   }
 
-  /** Operator view of the keys: the public document, custody state and history. No private material. */
-  async keyStatus(): Promise<{ identity: IdentityDocument; custody: { kind: string; holdsCurrent: boolean; held: string[] }; events: NonNullable<NetworkRecord["keyEvents"]> }> {
-    const identity = await this.identity();
-    const held = await this.#custody.list();
-    let holdsCurrent = false;
+  /**
+   * Whether this process can sign for its network, without creating anything. "not-created": no
+   * identity yet (created on first federation use). Anything but available/not-created means
+   * signed federation is stopped here; readiness reports it and \`start\` refuses to run with a
+   * foreign, mismatched or unusable key file.
+   */
+  async signingState(): Promise<{ state: "available" | "not-created" | "missing" | "mismatch" | "foreign" | "unavailable"; detail?: string; custody: { kind: string; location: string } }> {
+    const custody = { kind: this.#custody.kind, location: this.#custody.location };
+    const n = await this.network();
+    if (!n.identity) {
+      try {
+        await this.#custodyReady();
+        return { state: "not-created", custody };
+      } catch (e) {
+        return { state: (e as FederationError).code === "federation.KEY_CUSTODY_FOREIGN" ? "foreign" : "unavailable", detail: (e as Error).message, custody };
+      }
+    }
     try {
       await this.#signer();
-      holdsCurrent = true;
-    } catch {
-      holdsCurrent = false;
+      return { state: "available", custody };
+    } catch (e) {
+      const code = (e as FederationError).code;
+      const state = code === "federation.SIGNING_KEY_MISSING" ? "missing" : code === "federation.KEY_MISMATCH" ? "mismatch" : code === "federation.KEY_CUSTODY_FOREIGN" ? "foreign" : "unavailable";
+      return { state, detail: (e as Error).message, custody };
     }
-    return { identity, custody: { kind: this.#custody.kind, holdsCurrent, held: held.filter((k) => identity.keys.some((x) => x.kid === k)) }, events: (await this.network()).keyEvents ?? [] };
+  }
+
+  /** Operator view of the keys: the public document, custody state and history. No private material. */
+  async keyStatus(): Promise<{ identity: IdentityDocument; custody: { kind: string; location: string; state: string; detail?: string; holdsCurrent: boolean; held: string[] }; events: NonNullable<NetworkRecord["keyEvents"]> }> {
+    const identity = await this.identity();
+    const st = await this.signingState();
+    const held = await this.#custodyReady().then((c) => c.list()).catch(() => [] as string[]);
+    return { identity, custody: { kind: this.#custody.kind, location: this.#custody.location, state: st.state, ...(st.detail ? { detail: st.detail } : {}), holdsCurrent: st.state === "available", held: held.filter((k) => identity.keys.some((x) => x.kid === k)) }, events: (await this.network()).keyEvents ?? [] };
   }
 
   async #reissue(prior: IdentityDocument, keys: IdentityKey[], currentKid: string, signer: { kid: string; privateKey: import("node:crypto").KeyObject }, event: { by: string; action: string; kid?: string; detail?: string }): Promise<IdentityDocument> {
@@ -382,7 +438,7 @@ export class FederationFeed {
   async rotateKey(by: string): Promise<IdentityDocument> {
     const { kid, privateKey, doc } = await this.#signer();
     const k = generateSigningKey();
-    await this.#custody.put(k.kid, k.privateKey);
+    await this.#custodyCall(() => this.#custody.put(k.kid, k.privateKey));
     const at = this.#now().toISOString();
     const next: IdentityKey = { kid: k.kid, alg: "Ed25519", publicKey: k.publicKey, fingerprint: k.fingerprint, status: "active", activatedAt: at, link: linkKey(doc.networkId, { kid, privateKey }, k, at) };
     const keys = [...doc.keys.map((x) => (x.kid === kid ? { ...x, status: "retired" as const, retiredAt: at } : x)), next];
@@ -415,8 +471,9 @@ export class FederationFeed {
     let signer: { kid: string; privateKey: import("node:crypto").KeyObject } | null = null;
     const keys = doc.keys.map((x) => (x.kid === kid ? { ...x, status: "compromised" as const, compromisedAt: at } : x));
     if (kid === doc.currentKid) {
+      const custody = await this.#custodyReady();
       const k = generateSigningKey();
-      await this.#custody.put(k.kid, k.privateKey);
+      await this.#custodyCall(() => custody.put(k.kid, k.privateKey));
       keys.push({ kid: k.kid, alg: "Ed25519", publicKey: k.publicKey, fingerprint: k.fingerprint, status: "active", activatedAt: at });
       current = k.kid;
       signer = { kid: k.kid, privateKey: k.privateKey };
@@ -434,17 +491,16 @@ export class FederationFeed {
    */
   async recoverLostKey(by: string, reason = "the private key was lost"): Promise<IdentityDocument> {
     const doc = await this.identity();
-    let held = false;
-    try {
-      await this.#signer();
-      held = true;
-    } catch {
-      held = false;
-    }
-    if (held) throw new FederationError("INVALID_INPUT", "the current signing key is held; nothing to recover (rotate instead)");
+    const st = await this.signingState();
+    if (st.state === "available") throw new FederationError("INVALID_INPUT", "the current signing key is held; nothing to recover (rotate instead)");
+    // Recovery is only for a key that is absent. A key file that is foreign, unreadable, corrupt
+    // or holds a different key is a configuration or restore problem; minting an unlinked key
+    // over it would cut off whichever process still holds the real key.
+    if (st.state !== "missing") throw new FederationError("INVALID_INPUT", `recovery refused: key custody is ${st.state}, not missing. Fix it first: ${st.detail ?? ""}`.slice(0, 600));
+    const custody = await this.#custodyReady();
     const at = this.#now().toISOString();
     const k = generateSigningKey();
-    await this.#custody.put(k.kid, k.privateKey);
+    await this.#custodyCall(() => custody.put(k.kid, k.privateKey));
     const keys: IdentityKey[] = [...doc.keys.map((x) => (x.kid === doc.currentKid ? { ...x, status: "lost" as const, lostAt: at } : x)), { kid: k.kid, alg: "Ed25519", publicKey: k.publicKey, fingerprint: k.fingerprint, status: "active", activatedAt: at }];
     return this.#reissue(doc, keys, k.kid, { kid: k.kid, privateKey: k.privateKey }, { by, action: "key.recovered", kid: k.kid, detail: `${doc.currentKid} lost: ${reason.slice(0, 200)}; new key ${k.fingerprint} must be approved by each peer` });
   }

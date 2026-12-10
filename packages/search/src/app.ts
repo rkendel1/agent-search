@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { combineAuthorizers, permissionAuthorizer } from "@appport/authorization";
 import { createApplication, defineCapability } from "@appport/core";
 import { AppPortError, errors, type JsonValue, type Principal, type Session } from "@appport/protocol";
@@ -20,7 +21,8 @@ import type { WebStatus } from "./runtime.js";
 type Services = ReturnType<typeof createServices>;
 type VerifiedPrincipal = NonNullable<ReturnType<Services["identify"]>>;
 
-export const VERSION = "0.1.0";
+/** The installed package's version: read from its package.json, so it cannot drift from what npm published. */
+export const VERSION: string = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const RUN_OWNERS = "search_run_owners";
 
 /**
@@ -142,6 +144,9 @@ function toAppPortError(e: unknown): AppPortError {
       case "federation.CURSOR_EXPIRED":
       case "federation.INVALID_CURSOR":
       case "federation.SIGNING_KEY_MISSING":
+      case "federation.KEY_MISMATCH":
+      case "federation.KEY_CUSTODY_FOREIGN":
+      case "federation.KEY_CUSTODY_UNAVAILABLE":
         return new AppPortError(e.code, e.message, { details });
       default:
         return errors.invalidInput(e.message, details);
@@ -184,7 +189,7 @@ function toAppPortError(e: unknown): AppPortError {
 }
 
 /** Extension error codes and their HTTP statuses, for both REST and the AppPort HTTP binding. */
-export const ERROR_STATUS: Readonly<Record<string, number>> = { "federation.SIGNING_KEY_MISSING": 503, "federation.CURSOR_EXPIRED": 410, "federation.INVALID_CURSOR": 400, "search.CURSOR_STALE": 409, "search.UNAVAILABLE": 503, "search.BUDGET_EXHAUSTED": 429, "search.CHALLENGE_FAILED": 422 };
+export const ERROR_STATUS: Readonly<Record<string, number>> = { "federation.SIGNING_KEY_MISSING": 503, "federation.KEY_MISMATCH": 503, "federation.KEY_CUSTODY_FOREIGN": 503, "federation.KEY_CUSTODY_UNAVAILABLE": 503, "federation.CURSOR_EXPIRED": 410, "federation.INVALID_CURSOR": 400, "search.CURSOR_STALE": 409, "search.UNAVAILABLE": 503, "search.BUDGET_EXHAUSTED": 429, "search.CHALLENGE_FAILED": 422 };
 
 function pageView(p: PageCapture, includeHtml: boolean) {
   const { renderedHtml, screenshot, ...rest } = p;
