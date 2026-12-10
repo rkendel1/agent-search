@@ -38,6 +38,7 @@ import { advertisedBy } from "./reconcile.js";
 export const VERIFIER = { kind: "protocol-probe" as const, id: "appport-search", adapter: "search-verifier", adapterVersion: "1.0.0" };
 export const DESCRIPTOR_METHOD = "search.verify.descriptor";
 export const CONSISTENCY_METHOD = "search.verify.declared-consistency";
+export const FEDERATION_CONSISTENCY_METHOD = "search.verify.federation-consistency";
 const SCHEDULES = "verification_schedules";
 const ENDPOINTS = "verification_endpoints";
 /** Retrieval refusals that come from destination policy rather than the remote site. */
@@ -272,7 +273,7 @@ export class VerificationService {
    * What would be checked for a resource: the descriptor Search can retrieve, or why there is
    * none. A capability is checked through the resource that exposes it.
    */
-  async subject(resourceId: string, viewer: Viewer): Promise<{ resourceId: string; scopeKey: string; protocol: string; supported: boolean; url?: string; seed?: Seed; reason?: string; via?: string }> {
+  async subject(resourceId: string, viewer: Viewer): Promise<{ resourceId: string; scopeKey: string; protocol: string; supported: boolean; url?: string; seed?: Seed; reason?: string; via?: string; federated?: boolean }> {
     let view = await this.#ledger.describe(resourceId, viewer);
     let via: string | undefined;
     if (view.resource.type === "capability") {
@@ -283,6 +284,18 @@ export class VerificationService {
     }
     const id = (scheme: string) => view.identifiers.find((i) => i.scheme === scheme)?.value;
     const base = { resourceId: view.resource.id, scopeKey: view.resource.scopeKey, ...(via ? { via } : {}) };
+    // An import from a federation peer: its canonical URL is a peer's statement, so Search checks
+    // that URL itself. The result is recorded on the import; the content binds to its own origin.
+    const fed = view.display["federation.provenance"] as { protocol?: unknown; canonicalUrl?: unknown } | undefined;
+    if (view.identifiers.some((i) => i.scheme === "federation-ref") && fed && typeof fed.canonicalUrl === "string") {
+      const url = fed.canonicalUrl;
+      const fb = { ...base, federated: true };
+      if (fed.protocol === "appport") return { ...fb, protocol: "appport", supported: true, url: new URL(url).origin, seed: { kind: "appport", url: new URL(url).origin } };
+      if (fed.protocol === "a2a") return { ...fb, protocol: "a2a", supported: true, url, seed: { kind: "document", url, adapter: "a2a-agent-card" } };
+      if (fed.protocol === "openapi") return { ...fb, protocol: "openapi", supported: true, url, seed: { kind: "document", url, adapter: "openapi" } };
+      const p = String(fed.protocol ?? "unknown");
+      return { ...fb, protocol: p, supported: false, reason: PROTOCOL_SUPPORT[p]?.reason ?? "Search cannot check this protocol's description" };
+    }
     const appport = id("appport-origin");
     if (appport) return { ...base, protocol: "appport", supported: true, url: appport, seed: { kind: "appport", url: appport } };
     const card = id("a2a-agent-card");
@@ -464,7 +477,7 @@ export class VerificationService {
 
   #startRun(s: Pick<VerificationSchedule, "seed" | "scopeKey">): Promise<DiscoveryRun> {
     // Bounded exactly like a publication refresh: one descriptor (AppPort counts 3), one host, no follow-ups.
-    return this.#discovery.startRun({ seeds: [s.seed], visibility: visibilityOfScope(s.scopeKey), policy: { maxRequests: 4, perHostRequests: 4, maxHosts: 1, maxDepth: 0, followUps: [], maxAttempts: this.limits.maxAttempts } });
+    return this.#discovery.startRun({ seeds: [s.seed], visibility: visibilityOfScope(s.scopeKey), policy: { maxRequests: 4, perHostRequests: 4, maxHosts: 1, maxDepth: 0, followUps: [], maxAttempts: this.limits.maxAttempts, sameOriginRedirects: true } });
   }
 
   async #settleRun(s: VerificationSchedule & { __version: number }): Promise<boolean> {
@@ -516,7 +529,9 @@ export class VerificationService {
     const status = task?.status ?? "missing";
     if (status === "succeeded" || status === "not-modified") {
       const parsed = outcome?.adapter?.status === "parsed" || status === "not-modified";
-      const mine = (outcome?.resourceIds ?? []).includes(s.resourceId);
+      // An import is checked through the document at its canonical URL: that document binds to a
+      // resource at its own origin (never the import), so any resource it describes counts.
+      const mine = resolved.federated ? (outcome?.resourceIds ?? []).length > 0 : (outcome?.resourceIds ?? []).includes(s.resourceId);
       // A description must come from its own origin: content reached through a redirect to
       // another origin says nothing about this one, even when it names the same endpoints.
       const finalOrigin = retrieval?.finalUrl ? new URL(retrieval.finalUrl).origin : undefined;
@@ -546,7 +561,8 @@ export class VerificationService {
         decision = { outcome: "verified", contract };
         // AppPort: the descriptor is only as good as AppPort's own reference verification of it.
         if (s.protocol === "appport") {
-          const ref = (await this.#ledger.verifications(s.resourceId, viewer, { dimension: "protocol", target: "appport/1" })).filter((v) => v.checkedAt >= run.createdAt).at(-1);
+          const refSubject = resolved.federated ? (outcome?.resourceIds?.[0] ?? s.resourceId) : s.resourceId;
+          const ref = (await this.#ledger.verifications(refSubject, viewer, { dimension: "protocol", target: "appport/1" })).filter((v) => v.checkedAt >= run.createdAt).at(-1);
           if (ref && ref.outcome !== "verified") decision = { outcome: "failed", failure: { category: "appport-reference-failed", detail: "AppPort discovery did not verify the application's description" }, contract };
           if (ref) references.verifications = [ref.id];
         }
@@ -558,6 +574,7 @@ export class VerificationService {
       const category = outcome?.error?.category ?? "failed";
       const swagger = (outcome?.findings ?? []).some((f) => f.code === "openapi.swagger2-unsupported");
       if (swagger) decision = { outcome: "unverifiable", failure: { category: "unsupported-version", detail: "Swagger 2.0 is not supported; only OpenAPI 3.0/3.1 documents are checked" } };
+      else if (category === "redirect-blocked") decision = { outcome: "failed", failure: { category: "cross-origin-redirect", detail: `the description at ${s.url} redirected off its origin; the check refuses to follow it (${outcome?.error?.message?.slice(0, 200) ?? "redirect-blocked"})` } };
       else if (DESTINATION_REFUSALS.has(category)) decision = { outcome: "inconclusive", failure: { category: "destination-refused", detail: outcome?.error?.message?.slice(0, 300) ?? category } };
       else decision = { outcome: "failed", failure: { category, detail: outcome?.error?.message?.slice(0, 300) ?? "" } };
     } else decision = { outcome: "inconclusive", failure: { category: "run-incomplete", detail: `the check's run ended with task status ${status}` } };
@@ -592,6 +609,17 @@ export class VerificationService {
     );
     const results: CheckOutcome[] = [{ target, outcome: record.outcome, verificationId: record.id, ...(record.failure ? { failure: record.failure } : {}), ...(contractChanged ? { contractChanged } : {}) }];
 
+    if (record.outcome === "verified" && resolved.federated) {
+      // The same check is this installation's check of the local resource the document binds to,
+      // so both carry it and the existing same-contract association relates them (never a merge).
+      const local = (outcome?.resourceIds ?? []).find((id) => id !== s.resourceId);
+      if (local) {
+        const { id: _id, scopeKey: _sk, recordedAt: _ra, fingerprint: _fp, ...input } = record;
+        const lr = await this.#ledger.recordVerification({ ...input, resourceId: local }, viewer, { idempotencyKey: `descriptor:${runId}:local` }).catch(() => null);
+        if (lr) await this.relate(local, viewer, lr).catch(() => undefined);
+      }
+      results.push(await this.#federationConsistency(s.resourceId, s.protocol, record, viewer, { at, runId, correlationId }));
+    }
     if (record.outcome === "verified") {
       const consistency = await this.#declaredConsistency(s.resourceId, s.protocol, viewer, { at, runId, correlationId });
       if (consistency) results.push(consistency);
@@ -629,6 +657,39 @@ export class VerificationService {
       if (await this.#save(prior, next)) break;
     }
     return results;
+  }
+
+  /**
+   * For an import: does the contract this installation observed at the canonical URL match the
+   * fingerprint the originating network reported? The remote report is a claim; this is the check.
+   */
+  async #federationConsistency(resourceId: string, protocol: string, record: VerificationRecord, viewer: Viewer, ctx: { at: string; runId: string; correlationId: string }): Promise<CheckOutcome> {
+    const view = await this.#ledger.describe(resourceId, viewer);
+    const remote = view.display["federation.remoteVerification"] as { protocol?: { fingerprint?: unknown; outcome?: unknown; checkedAt?: unknown } } | undefined;
+    const declared = typeof remote?.protocol?.fingerprint === "string" ? remote.protocol.fingerprint : undefined;
+    const observed = record.contract?.fingerprint;
+    const outcome = !declared ? "inconclusive" : declared === observed ? "verified" : "failed";
+    const r = await this.#ledger.recordVerification(
+      {
+        resourceId,
+        dimension: "protocol",
+        target: "federation:declared-consistency",
+        outcome,
+        method: FEDERATION_CONSISTENCY_METHOD,
+        verifier: VERIFIER,
+        checkedAt: ctx.at,
+        correlationId: ctx.correlationId,
+        protocol: { name: protocol },
+        ...(outcome === "verified" ? { expiresAt: new Date(Date.parse(ctx.at) + this.limits.ttlMs).toISOString() } : {}),
+        ...(outcome === "failed" ? { failure: { category: "remote-contract-mismatch", detail: "the contract observed here differs from the one the originating network reported" } } : {}),
+        ...(outcome === "inconclusive" ? { failure: { category: "no-remote-fingerprint", detail: "the originating network reported no contract fingerprint to compare" } } : {}),
+        references: { run: ctx.runId, verifications: [record.id] },
+        evidence: { kind: "search.federation-consistency", data: { reportedFingerprint: declared ?? null, reportedOutcome: typeof remote?.protocol?.outcome === "string" ? remote.protocol.outcome : null, reportedCheckedAt: typeof remote?.protocol?.checkedAt === "string" ? remote.protocol.checkedAt : null, observedFingerprint: observed ?? null } },
+      },
+      viewer,
+      { idempotencyKey: `federation-consistency:${ctx.runId}` },
+    );
+    return { target: r.target!, outcome: r.outcome, verificationId: r.id, ...(r.failure ? { failure: r.failure } : {}) };
   }
 
   /**

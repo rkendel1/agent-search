@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServices, type JobService } from "@appport/services";
-import { LedgerError, scopeKeyOf, type IdentifierInput, type Network, type ObservationInput, type ResourceLedger, type ResourceType, type Viewer, type Visibility } from "@appport/search-core";
+import { LedgerError, authorityKeys, scopeKeyOf, withinAuthority, type Authority, type IdentifierInput, type Network, type ObservationInput, type ResourceLedger, type ResourceType, type Viewer, type Visibility } from "@appport/search-core";
 import { isRetryable, type Retriever, type RetrievalFailure, type RetrievalResult } from "@appport/search-retrieval";
 import { APPPORT_ADAPTER, DOCUMENT_ADAPTERS, appportCapabilityRef, appportFromDiscovery, htmlAdapter, discoverAppPort, type AdapterOutput, type AppPortVerification, type DocumentContext, type Finding, type FollowUpRule } from "./adapters/index.js";
 import { isAllowed, parseRobots, type RobotsPolicy } from "./robots.js";
@@ -41,6 +41,13 @@ export interface DiscoveryPolicy {
   /** Job attempts per task (retryable failures only). */
   maxAttempts: number;
   respectRobots: boolean;
+  /**
+   * Refuse redirects that leave the requested origin (`redirect-blocked`). Publication,
+   * verification and federation runs set it: a redirect must never move the authority
+   * behind what they check. Crawler runs may follow one; the content is then bound only to
+   * the origin it actually came from, and the redirect is recorded.
+   */
+  sameOriginRedirects?: boolean;
 }
 
 export const DEFAULT_POLICY: DiscoveryPolicy = {
@@ -115,6 +122,10 @@ export interface RetrievalSummary {
   bytes?: number;
   notModified?: boolean;
   redirects: number;
+  /** Every hop, when there was one. */
+  redirectChain?: { from: string; to: string; status: number }[];
+  /** The content came from another origin than the one requested. */
+  crossOriginRedirect?: boolean;
   remoteAddress?: string;
   retrievedAt: string;
   durationMs: number;
@@ -150,6 +161,8 @@ function summarize(r: RetrievalResult, adapter: string): RetrievalSummary {
     ...(r.ok ? { status: r.status, contentHash: r.contentHash, bytes: r.bytes, notModified: r.notModified } : { category: r.category, message: r.message, ...(r.status ? { status: r.status } : {}) }),
     ...(r.ok && r.mediaType ? { mediaType: r.mediaType } : !r.ok && r.mediaType ? { mediaType: r.mediaType } : {}),
     redirects: r.redirects.length,
+    ...(r.redirects.length ? { redirectChain: r.redirects.slice(0, 10).map((h) => ({ from: h.from, to: h.to, status: h.status })) } : {}),
+    ...(r.redirects.length && originOf(r.requestedUrl) !== originOf(r.url) ? { crossOriginRedirect: true } : {}),
     ...(r.remoteAddress ? { remoteAddress: r.remoteAddress } : {}),
     retrievedAt: r.completedAt,
     durationMs: r.durationMs,
@@ -158,6 +171,27 @@ function summarize(r: RetrievalResult, adapter: string): RetrievalSummary {
 }
 
 class RetryableTaskError extends Error {}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
+}
+
+/** The authority of content retrieved from these URLs: their origins, never what the content says. */
+export function retrievedAuthority(...urls: string[]): Authority {
+  return { origins: [...new Set(urls.map(originOf).filter(Boolean))] };
+}
+
+/** The primary identifiers an authority can speak for (the rest never identify anything). */
+function bind<T extends { identifiers: IdentifierInput[] }>(primary: T | undefined, authority: Authority): T | undefined {
+  if (!primary) return undefined;
+  const keys = authorityKeys(authority);
+  const ids = primary.identifiers.filter((i) => withinAuthority(i, keys));
+  return ids.length ? { ...primary, identifiers: ids } : undefined;
+}
 
 /** Retrieval refusals that come from destination policy rather than the remote site. */
 const DESTINATION_REFUSALS = new Set(["invalid-url", "unsupported-scheme", "blocked-destination", "blocked-port", "network-mismatch", "network-unavailable"]);
@@ -337,10 +371,10 @@ export class DiscoveryService {
     for (const [i, o] of output.observations.entries()) {
       const input: ObservationInput = { ...o.input, source: { ...o.input.source, adapter: BROWSER_HTML_ADAPTER.id, adapterVersion: BROWSER_HTML_ADAPTER.version }, idempotencyKey: `rendered:${page.renderedHash}:${scopeKeyOf(visibility)}:${i}` };
       try {
-        const r = await this.ledger.observe(input, o.requireExisting ? { requireExisting: true } : {});
+        const r = await this.ledger.observe(input, { ...(o.requireExisting ? { requireExisting: true } : {}), authority: retrievedAuthority(page.finalUrl) });
         if (r.resourceId) resourceIds.add(r.resourceId);
       } catch (error) {
-        if (!(error instanceof LedgerError && error.code === "NOT_FOUND")) throw error;
+        if (!(error instanceof LedgerError && (error.code === "NOT_FOUND" || error.code === "INVALID_INPUT"))) throw error;
       }
     }
     return { resourceIds: [...resourceIds], findings: output.findings };
@@ -492,7 +526,9 @@ export class DiscoveryService {
     primary: { resourceType: ResourceType; identifiers: IdentifierInput[] } | undefined,
     value: Record<string, unknown>,
     observedAt: string,
+    authority: Authority = retrievedAuthority(task.url),
   ): Promise<string | undefined> {
+    primary = bind(primary, authority);
     if (!primary?.identifiers.length) return undefined;
     const input: ObservationInput = {
       source: { kind: "crawler", id: CRAWLER_ID, adapter: "retrieval", adapterVersion: "0.1.0", originalId: task.url },
@@ -507,7 +543,7 @@ export class DiscoveryService {
       discovery: { runId: run.id, taskId: task.id, rule: task.rule, depth: task.depth, ...(task.discoveredFrom ? { discoveredFrom: task.discoveredFrom } : {}) },
     };
     try {
-      const r = await this.ledger.observe(input, { requireExisting: true });
+      const r = await this.ledger.observe(input, { requireExisting: true, authority });
       return r.resourceId;
     } catch (error) {
       if (error instanceof LedgerError && error.code === "NOT_FOUND") return undefined;
@@ -562,6 +598,7 @@ export class DiscoveryService {
       url: task.url,
       network: run.network,
       accept: adapter.accept,
+      ...(run.policy.sameOriginRedirects ? { limits: { sameOriginRedirects: true } } : {}),
       ...(cached?.etag || cached?.lastModified ? { conditional: { ...(cached.etag ? { etag: cached.etag } : {}), ...(cached.lastModified ? { lastModified: cached.lastModified } : {}) } } : {}),
     });
     if (!r.ok) {
@@ -572,7 +609,7 @@ export class DiscoveryService {
       return this.#failRetrieval(task, run, r, info);
     }
     if (r.notModified) {
-      const resourceId = await this.#recordRetrieval(task, run, cached?.primary, { ok: true, url: task.url, status: 304, notModified: true, contentHash: cached?.contentHash }, r.completedAt);
+      const resourceId = await this.#recordRetrieval(task, run, cached?.primary, { ok: true, url: task.url, status: 304, notModified: true, contentHash: cached?.contentHash, ...(r.url !== task.url ? { finalUrl: r.url } : {}) }, r.completedAt, retrievedAuthority(r.url));
       await this.#settle(task, "not-modified", { retrieval: summarize(r, adapter.id), ...(resourceId ? { resourceIds: [resourceId] } : {}) }, info.attempt);
       return;
     }
@@ -594,7 +631,7 @@ export class DiscoveryService {
     } catch (error) {
       output = { status: "invalid", observations: [], followUps: [], findings: [{ severity: "error", code: "adapter.exception", message: (error as Error).message.slice(0, 300) }] };
     }
-    await this.#recordOutput(task, run, viewer, output, r, adapter, contentRef, cached, info);
+    await this.#recordOutput(task, run, viewer, output, r, adapter, contentRef, cached, info, undefined, retrievedAuthority(r.url));
   }
 
   async #recordOutput(
@@ -607,14 +644,17 @@ export class DiscoveryService {
     contentRef: string | undefined,
     cached: CacheEntry | null,
     info: { attempt: number },
-    retrievals?: RetrievalResult[],
+    retrievals: RetrievalResult[] | undefined,
+    authority: Authority,
   ): Promise<void> {
+    // Only what the content's authority can speak for identifies anything (see Authority).
+    output.primary = bind(output.primary, authority);
     const observationIds: string[] = [];
     const resourceIds = new Set<string>();
     let conflicts = 0;
     if (output.status === "invalid") {
       // The descriptor is there but unusable: that is evidence about a known resource.
-      const resourceId = await this.#recordRetrieval(task, run, cached?.primary, { ok: false, url: task.url, status: r.status, category: "invalid-document", contentHash: r.contentHash }, r.completedAt);
+      const resourceId = await this.#recordRetrieval(task, run, cached?.primary, { ok: false, url: task.url, status: r.status, category: "invalid-document", contentHash: r.contentHash }, r.completedAt, authority);
       await this.#settle(
         task,
         "failed",
@@ -632,12 +672,12 @@ export class DiscoveryService {
     }
     // A complete document decides which capabilities its source currently advertises. AppPort has
     // its own rule (#reconcileAppPortCapabilities), keyed to the verified manifest.
-    const reconcile = output.status === "parsed" && output.complete === true && output.primary && adapter.id !== APPPORT_ADAPTER.id && output.observations[0];
+    const reconcile = output.status === "parsed" && output.complete === true && !!output.primary && adapter.id !== APPPORT_ADAPTER.id && output.observations[0];
     const sourceKey = reconcile ? `${output.observations[0]!.input.source.kind}:${output.observations[0]!.input.source.id}` : "";
     const before = reconcile ? (await advertisedBy(this.ledger, viewer, output.primary!, sourceKey)).ids : new Set<string>();
     for (const [i, obs] of output.observations.entries()) {
       try {
-        const res = await this.ledger.observe({ ...obs.input, idempotencyKey: `${task.id}:${i}` }, obs.requireExisting ? { requireExisting: true } : {});
+        const res = await this.ledger.observe({ ...obs.input, idempotencyKey: `${task.id}:${i}` }, { ...(obs.requireExisting ? { requireExisting: true } : {}), authority });
         observationIds.push(res.observationId);
         if (res.resourceId) resourceIds.add(res.resourceId);
         if (res.outcome === "conflict") conflicts++;
@@ -657,7 +697,14 @@ export class DiscoveryService {
       if (id) await this.ledger.recordVerification({ ...v.record, resourceId: id }, viewer, { idempotencyKey: `${task.id}:v${i}` });
     }
     const primary = output.primary ?? cached?.primary;
-    const retrievalRes = await this.#recordRetrieval(task, run, primary, { ok: true, url: task.url, status: r.status, contentHash: r.contentHash }, r.completedAt);
+    const retrievalRes = await this.#recordRetrieval(
+      task,
+      run,
+      primary,
+      { ok: true, url: task.url, status: r.status, contentHash: r.contentHash, ...(r.url !== task.url ? { finalUrl: r.url, ...(originOf(r.url) !== originOf(task.url) ? { crossOriginRedirect: true } : {}) } : {}) },
+      r.completedAt,
+      authority,
+    );
     if (retrievalRes) resourceIds.add(retrievalRes);
 
     // Follow-ups: only approved rules, within depth, origin and budget.
@@ -748,7 +795,10 @@ export class DiscoveryService {
     // What this origin published before this discovery, read before recording it.
     const before = result.state === "malformed" ? [] : await this.#publishedCapabilities(viewer, result.origin);
     const okRetrieval = (retrievals.find((x) => x.ok) ?? first) as RetrievalResult & { ok: true };
-    await this.#recordOutput(task, run, viewer, output, { ...okRetrieval, ok: true } as never, APPPORT_ADAPTER, undefined, await this.#cacheEntry(run, task.url), info, retrievals);
+    // The application's authority is its origin, unless a retrieval was redirected elsewhere:
+    // then only the origins the documents came from, and the origin's identity is not bound.
+    const authority = retrievedAuthority(task.url, ...retrievals.map((x) => x.url));
+    await this.#recordOutput(task, run, viewer, output, { ...okRetrieval, ok: true } as never, APPPORT_ADAPTER, undefined, await this.#cacheEntry(run, task.url), info, retrievals, authority.origins!.length === 1 ? authority : { origins: authority.origins!.filter((o) => o !== originOf(task.url)) });
     if (result.state !== "malformed" && result.origin) await this.#reconcileAppPortCapabilities(viewer, result, before, context.observedAt);
   }
 

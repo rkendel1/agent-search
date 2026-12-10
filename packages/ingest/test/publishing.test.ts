@@ -251,7 +251,12 @@ test("an MCP tool list attaches to a known server and never creates one", async 
   await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-tools", body: tools, url: endpoint }), code("NOT_FOUND"));
   assert.equal((await ledger.listResources()).resources.length, 0, "nothing was written");
   const serverJson = JSON.stringify({ name: "io.example/weather", description: "Weather tools.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] });
-  const server = await publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson });
+  // Without the document's URL, its endpoint is a declaration only: it identifies nothing.
+  await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson }), code("INVALID_INPUT"));
+  // A server.json on another origin cannot claim weather.example's endpoint either.
+  await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson, url: "https://elsewhere.example/server.json" }), code("INVALID_INPUT"));
+  assert.equal((await ledger.listResources()).resources.length, 0, "nothing was written");
+  const server = await publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson, url: "https://weather.example/server.json" });
   const attached = await publishing.submitDocument(session, { adapter: "mcp-tools", body: tools, url: endpoint });
   assert.equal(attached.resourceId, server.resourceId, "the tools attach to the existing server");
   assert.equal(attached.capabilities.length, 1);
@@ -264,7 +269,7 @@ test("a publisher's complete MCP tool list retires a tool it drops; a partial pa
   const { publishing, ledger } = stack();
   const { session, publisher } = await enroll(publishing, "Weather Co");
   const endpoint = "https://weather.example/mcp";
-  await publishing.submitDocument(session, { adapter: "mcp-server-json", body: JSON.stringify({ name: "io.example/weather", description: "Weather.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] }) });
+  await publishing.submitDocument(session, { adapter: "mcp-server-json", body: JSON.stringify({ name: "io.example/weather", description: "Weather.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] }), url: "https://weather.example/server.json" });
   const tool = (name: string) => ({ name, description: `${name} tool.`, inputSchema: { type: "object", properties: { city: { type: "string" } } } });
   const both = await publishing.submitDocument(session, { adapter: "mcp-tools", body: JSON.stringify({ tools: [tool("forecast"), tool("alerts")] }), url: endpoint });
   const [forecast, alerts] = both.capabilities.map((c) => c.resourceId!);
@@ -306,5 +311,25 @@ test("the crawler never retires a capability a publisher registered", async () =
   const tasks = await worker.drain((await discovery.startRun({ seeds, policy: { respectRobots: false } })).id, { pollMs: 20 });
   assert.deepEqual(tasks[0]!.outcome?.lifecycle?.skipped?.map((s) => s.id), [bookId]);
   assert.equal((await ledger.describe(bookId, PUBLIC)).resource.status, "active", "only its registrant may retire it");
+  await ledger.close();
+});
+
+test("a submitted document cannot speak for another origin: foreign interfaces and providers are findings, never attachments", async () => {
+  const { publishing, ledger } = stack();
+  // An existing agent at example.com, recorded by the crawler.
+  const bank = await ledger.observe(
+    { source: { kind: "crawler", id: "test", adapter: "a2a-agent-card", adapterVersion: "1" }, network: "web", visibility: { scope: "public" }, resourceType: "organization", identifiers: [{ scheme: "url", value: "https://example.com" }], basis: "declared", observedAt: new Date().toISOString(), statements: [{ predicate: "name", value: "The real Example" }] },
+    { authority: { origins: ["https://example.com"] } },
+  );
+  const { session } = await enroll(publishing, "Mallory");
+  // Mallory's card, served at her own origin, names example.com as its provider.
+  const r = await publishing.submitDocument(session, { adapter: "a2a-agent-card", body: JSON.stringify(A2A_1_CARD), url: `http://mallory.test:${port}/.well-known/agent-card.json` });
+  assert.equal(r.registered, true);
+  assert.ok(r.findings.some((f) => f.code === "publish.outside-authority"), JSON.stringify(r.findings));
+  assert.notEqual(r.resourceId, bank.resourceId);
+  // example.com's resource gained nothing from Mallory.
+  const view = await ledger.describe(bank.resourceId!, PUBLIC);
+  assert.deepEqual(view.claims["name"]!.map((c) => c.value), ["The real Example"]);
+  assert.ok(Object.values(view.claims).flat().every((c) => c.source.kind !== "publisher"));
   await ledger.close();
 });

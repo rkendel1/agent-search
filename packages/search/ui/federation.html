@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AppPort Search · Federation</title>
+<style>
+  body { font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; margin: 32px auto; max-width: 900px; padding: 0 16px; color: #1d2433; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  p.lead { color: #5b6475; margin: 0 0 16px; }
+  form { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+  input, select { padding: 7px 9px; border: 1px solid #c5cbd6; border-radius: 6px; font: inherit; }
+  input.wide { flex: 1; min-width: 240px; }
+  button { padding: 6px 12px; border-radius: 6px; border: 1px solid #c5cbd6; background: #fff; font: inherit; cursor: pointer; }
+  .pub { border: 1px solid #dde1e8; border-radius: 8px; padding: 12px 14px; margin: 10px 0; }
+  .row { margin: 3px 0; }
+  .muted { color: #5b6475; }
+  .err { color: #a3261b; }
+  .state { font-weight: 600; }
+  code, pre { background: #f2f4f8; padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
+  pre { padding: 8px; overflow: auto; max-height: 300px; white-space: pre-wrap; word-break: break-all; }
+  .actions { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<h1>Federation</h1>
+<p class="lead">Peers this installation pulls discovery from, what they sent, and what is held for review. Paste an operator key; it stays in this tab's memory only. Federation shares discovery, not authority: nothing a peer sends changes local ownership, evidence, authorization or invocation, and imported records are verified here independently.</p>
+<form id="key-form"><input id="key" class="wide" type="password" autocomplete="off" placeholder="operator key" aria-label="Operator key"><button type="submit">Use key</button></form>
+<div id="who" class="muted"></div>
+<div id="app" hidden>
+  <h2>Add a peer</h2>
+  <form id="add-form">
+    <input id="p-name" placeholder="name" aria-label="Peer name">
+    <input id="p-url" class="wide" placeholder="https://search.example.org (base URL)" aria-label="Base URL">
+    <input id="p-net" placeholder="net_… (from the peer's operator)" aria-label="Network id">
+    <input id="p-env" placeholder="credential env var" aria-label="Credential environment variable">
+    <button type="submit">Add (disabled, review policy)</button>
+  </form>
+  <h2>Peers</h2>
+  <div id="peers"></div>
+  <h2>Held for review</h2>
+  <div id="review"></div>
+  <h2>Rejected records</h2>
+  <div id="rejected"></div>
+</div>
+<div id="msg" class="err"></div>
+<script src="/ui/federation.js"></script>
+</body>
+</html>

@@ -181,7 +181,7 @@ after(async () => {
 test("one API across AppPort, A2A, MCP and OpenAPI: every result keeps its native identity", async () => {
   const run = await ingest(admin, { seeds: SEEDS() });
   assert.equal(run.run.status, "completed");
-  const server = await publishing.submitDocument(publisher, { adapter: "mcp-server-json", body: JSON.stringify({ name: "io.example/weather", description: "Weather tools.", version: "1.0.0", remotes: [{ type: "streamable-http", url: url("/mcp") }] }) });
+  const server = await publishing.submitDocument(publisher, { adapter: "mcp-server-json", body: JSON.stringify({ name: "io.example/weather", description: "Weather tools.", version: "1.0.0", remotes: [{ type: "streamable-http", url: url("/mcp") }] }), url: url("/server.json") });
   mcpServerId = server.resourceId;
   const tools = await publishing.submitDocument(publisher, { adapter: "mcp-tools", body: spec("mcp-2025-11-25-tools-list-complete.json"), url: url("/mcp") });
   assert.equal(tools.capabilities.length, 2);

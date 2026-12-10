@@ -49,6 +49,24 @@ Publish (as a publisher, against a running service: ${ENV.apiKey} = a publisher 
   publish verify <publication-id|resource-id> [--reason <text>]    ask Search to check it now
   publish verification <id> [history|changes|availability|relationships] [--json]
 
+Federation (operator; exchanges discovery with explicitly registered peers, never authority)
+  federation info [--json]  This installation's network id and name: give the id to a peer's operator
+  federation key create --name <peer> [--json]
+                            A key for a peer installation: search.federate only, public scope. Shown once.
+  federation reset-feed     Start a new feed epoch (after a restore): peers' cursors expire and they re-read
+  peer add --name <n> --url <peer-base-url> --network-id <net_...> [--credential-env <VAR>]
+           [--new ignore|review|automatic] [--updates review|automatic] [--visible true|false]
+           [--require-verification true|false] [--interval <minutes>] [--enable] [--json]
+                            Added disabled and least permissive unless told otherwise. The key for the
+                            peer is read from the environment variable named by --credential-env.
+  peer list [--json] | peer show <peer-id> [--json]
+  peer enable|disable <peer-id>
+  peer policy <peer-id> [--new ...] [--updates ...] [--visible ...] [--require-verification ...]
+  peer sync <peer-id> [--json]    sync now (bounded); peer syncs <peer-id> [--json]: history
+  peer imports [<peer-id>] [--status applied|pending-review|ignored|rejected] [--json]
+  peer review <import-id> approve|reject [--reason <text>]
+  peer remove <peer-id> [--reason <text>]   keeps history and provenance; withholds its imports
+
 Run
   start [--no-worker] [--port <n>] [--host <addr>]   HTTP API (+ worker unless --no-worker)
   worker                    Worker only: discovery jobs, index projection, rebuilds
@@ -110,6 +128,15 @@ function parse(argv: string[]) {
       tools: { type: "string" },
       method: { type: "string" },
       url: { type: "string" },
+      "network-id": { type: "string" },
+      "credential-env": { type: "string" },
+      new: { type: "string" },
+      updates: { type: "string" },
+      visible: { type: "string" },
+      "require-verification": { type: "string" },
+      interval: { type: "string" },
+      enable: { type: "boolean" },
+      status: { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -355,6 +382,8 @@ export async function main(argv: string[]): Promise<number> {
     });
   }
 
+  if (command === "federation" || command === "peer") return federationCommand(command, positionals.slice(1), values, config);
+
   if (command === "start" || command === "worker") {
     const rt = await SearchRuntime.open(config);
     const worker = command === "worker" || !values["no-worker"] ? new SearchWorker(rt) : null;
@@ -465,4 +494,143 @@ if (isMain) {
       process.exit(1);
     },
   );
+}
+
+type Values = ReturnType<typeof parse>["values"];
+
+function policyOf(values: Values): Record<string, unknown> {
+  const bool = (v: string | undefined, name: string) => {
+    if (v === undefined) return undefined;
+    if (v !== "true" && v !== "false") throw new ConfigError(`--${name} must be true or false`);
+    return v === "true";
+  };
+  const visible = bool(values.visible, "visible");
+  const req = bool(values["require-verification"], "require-verification");
+  return {
+    ...(values.new ? { newPublications: values.new } : {}),
+    ...(values.updates ? { updates: values.updates } : {}),
+    ...(visible !== undefined ? { visible } : {}),
+    ...(req !== undefined ? { requireLocalVerification: req } : {}),
+  };
+}
+
+function printPeer(p: { id: string; name: string; networkId: string; networkName?: string; baseUrl: string; enabled: boolean; removedAt?: string; credentialEnv?: string; policy: object; status: { state: string; detail?: string; lastSuccessAt?: string; lastAttemptAt?: string; consecutiveFailures: number }; dueAt?: string }): void {
+  const pol = p.policy as Record<string, unknown>;
+  out(`${p.id}  ${p.name}  ${p.removedAt ? "removed" : p.enabled ? "enabled" : "disabled"}  ${p.status.state}${p.status.detail ? ` (${p.status.detail})` : ""}`);
+  out(`  network ${p.networkId}${p.networkName ? ` "${p.networkName}"` : ""}  ${p.baseUrl}${p.credentialEnv ? `  key from environment variable ${p.credentialEnv}` : "  no key"}`);
+  out(`  policy  new=${pol["newPublications"]} updates=${pol["updates"]} visible=${pol["visible"]} requireLocalVerification=${pol["requireLocalVerification"]}`);
+  out(`  sync    last ok ${p.status.lastSuccessAt ?? "never"}, last attempt ${p.status.lastAttemptAt ?? "never"}, failures ${p.status.consecutiveFailures}${p.dueAt ? `, next ${p.dueAt}` : ""}`);
+}
+
+async function federationCommand(command: "federation" | "peer", args: string[], values: Values, config: SearchConfig): Promise<number> {
+  const json = (v: unknown) => out(JSON.stringify(v, null, 2));
+  return withRuntime(config, async (rt) => {
+    const fed = rt.federation;
+    const [sub, id, extra] = args;
+    try {
+      if (command === "federation") {
+        if (sub === "info") {
+          const i = await rt.feed.info();
+          if (values.json) json(i);
+          else {
+            out(`network ${i.network.id}  "${i.network.name}"  (created ${i.network.createdAt})`);
+            out(`protocol ${i.protocol} version ${i.version}; ${i.publications} public publication(s) exported; feed epoch ${i.epoch}`);
+            out(`A peer registers this installation with: peer add --network-id ${i.network.id} --url ${baseUrl(config)} ...`);
+          }
+          return 0;
+        }
+        if (sub === "key" && id === "create") {
+          if (!values.name) throw new ConfigError("--name is required");
+          const r = await rt.keys.create({ name: values.name, owner: `peer:${values.name.slice(0, 80)}`, permissions: ["search.federate"], scopes: ["public"] });
+          if (values.json) json({ secret: r.secret, key: r.grant });
+          else {
+            out(`Created federation key "${r.grant.name}" (${r.grant.id}, prefix ${r.grant.keyPrefix}): search.federate, public scope only.`);
+            out(`Secret (shown once; give it to the peer's operator over a private channel):`);
+            out(r.secret);
+          }
+          return 0;
+        }
+        if (sub === "reset-feed") {
+          const epoch = await rt.feed.resetEpoch();
+          out(`New feed epoch ${epoch}: every peer's cursor is now expired; peers re-read this installation's feed from the start (records are matched by revision, so nothing is duplicated).`);
+          return 0;
+        }
+        err("usage: federation info | federation key create --name <peer> | federation reset-feed");
+        return 2;
+      }
+      switch (sub) {
+        case "add": {
+          if (!values.name || !values.url || !values["network-id"]) throw new ConfigError("peer add needs --name, --url and --network-id");
+          let p = await fed.addPeer({ name: values.name, baseUrl: values.url, networkId: values["network-id"], ...(values["credential-env"] ? { credentialEnv: values["credential-env"] } : {}), policy: policyOf(values) as never, ...(values.interval ? { intervalMinutes: Number(values.interval) } : {}) }, OPERATOR_ID);
+          if (values.enable) p = await fed.setEnabled(p.id, true, OPERATOR_ID);
+          if (values.json) json(p);
+          else printPeer(p);
+          return 0;
+        }
+        case "list": {
+          const peers = await fed.listPeers();
+          if (values.json) json(peers);
+          else if (!peers.length) out("no peers");
+          else peers.forEach(printPeer);
+          return 0;
+        }
+        case "show": {
+          const p = await fed.getPeer(id ?? "");
+          const syncs = await fed.syncs(p.id, 10);
+          if (values.json) json({ peer: p, syncs });
+          else {
+            printPeer(p);
+            for (const h of p.history.slice(-10)) out(`  ${h.at}  ${h.action} by ${h.by}`);
+          }
+          return 0;
+        }
+        case "enable":
+        case "disable": {
+          printPeer(await fed.setEnabled(id ?? "", sub === "enable", OPERATOR_ID));
+          return 0;
+        }
+        case "policy": {
+          printPeer(await fed.updatePeer(id ?? "", { policy: policyOf(values) as never, ...(values.interval ? { intervalMinutes: Number(values.interval) } : {}), ...(values["credential-env"] ? { credentialEnv: values["credential-env"] } : {}) }, OPERATOR_ID));
+          return 0;
+        }
+        case "sync": {
+          const s = await fed.sync(id ?? "", "operator");
+          if (values.json) json(s);
+          else out(`${s.outcome}: ${s.pages} page(s); received ${s.counts.received}, applied ${s.counts.applied}, unchanged ${s.counts.unchanged}, held ${s.counts.held}, ignored ${s.counts.ignored}, rejected ${s.counts.rejected}${s.error ? `; ${s.error.state}: ${s.error.detail}` : ""}`);
+          return s.outcome === "failed" ? 1 : 0;
+        }
+        case "syncs": {
+          const list = await fed.syncs(id ?? "", 50);
+          if (values.json) json(list);
+          else for (const s of list) out(`${s.startedAt}  ${s.trigger}  ${s.outcome}  pages ${s.pages}  applied ${s.counts.applied} held ${s.counts.held} rejected ${s.counts.rejected}${s.error ? `  ${s.error.state}` : ""}`);
+          return 0;
+        }
+        case "imports": {
+          const list = await fed.imports({ ...(id ? { peerId: id } : {}), ...(values.status ? { status: values.status as never } : {}) });
+          if (values.json) json(list);
+          else for (const i of list) out(`${i.id}  ${i.status}  ${i.remotePublicationId}  ${i.lifecycle ?? ""}${i.resourceId ? `  -> ${i.resourceId}` : ""}${i.pending ? "  (waiting for review)" : ""}${i.rejection ? `  rejected: ${i.rejection.reason}` : ""}`);
+          return 0;
+        }
+        case "review": {
+          if (extra !== "approve" && extra !== "reject") throw new ConfigError("peer review <import-id> approve|reject");
+          const r = await fed.review(id ?? "", extra, OPERATOR_ID, values.reason);
+          out(`${r.id}: ${r.status}${r.resourceId ? ` -> ${r.resourceId}` : ""}`);
+          return 0;
+        }
+        case "remove": {
+          const r = await fed.removePeer(id ?? "", OPERATOR_ID, values.reason);
+          out(`${r.peer.id} removed; ${r.withheld} imported resource(s) withheld. Its history and provenance are kept.`);
+          return 0;
+        }
+      }
+      err("usage: peer add|list|show|enable|disable|policy|sync|syncs|imports|review|remove (see --help)");
+      return 2;
+    } catch (e) {
+      if ((e as { name?: string }).name === "FederationError" || e instanceof ConfigError) {
+        err((e as Error).message);
+        return 1;
+      }
+      throw e;
+    }
+  });
 }

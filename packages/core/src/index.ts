@@ -1,7 +1,11 @@
 export * from "./model.js";
 export {
   InvalidIdentifierError,
+  authorityKeys,
+  identifierAuthority,
   identifierKey,
+  withinAuthority,
+  type Authority,
   isStrong,
   normalizeIdentifier,
   normalizeIdentifiers,

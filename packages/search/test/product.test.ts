@@ -270,7 +270,10 @@ test("12: AppPort discovery describes exactly the capabilities this instance ser
   const publisher = ["search.publisher.get", "search.publisher.keys.create", "search.publisher.keys.revoke", "search.publisher.keys.rotate"];
   const admin = ["search.admin.publication", "search.admin.publishers.create", "search.admin.publishers.list", "search.admin.verification.request"];
   const verification = ["availability", "changes", "get", "history", "ranking", "relationships", "request"].map((a) => `search.verification.${a}`);
-  assert.deepEqual(names, [...admin, "search.browse", "search.capability", "search.discover", "search.get", "search.ingest", "search.ingestion.status", ...publishing, ...publisher, "search.query", "search.rebuild", "search.related", "search.retrieve", "search.status", ...verification].sort());
+  // Slice 9: the read-only federation feed (federation keys) and the operator's peer management.
+  const federation = ["info", "changes", "publication"].map((a) => `search.federation.${a}`);
+  const peers = ["search.admin.federation.network", "search.admin.federation.keys.create", "search.admin.imports.review", ...["add", "get", "imports", "list", "remove", "sync", "syncs", "update"].map((a) => `search.admin.peers.${a}`)];
+  assert.deepEqual(names, [...admin, ...federation, ...peers, "search.browse", "search.capability", "search.discover", "search.get", "search.ingest", "search.ingestion.status", ...publishing, ...publisher, "search.query", "search.rebuild", "search.related", "search.retrieve", "search.status", ...verification].sort());
   const manifest = await call("GET", "/appport/manifest", keys.reader!.secret);
   const auth = Object.fromEntries(manifest.json.capabilities.filter((c: any) => c.name.startsWith("search.")).map((c: any) => [c.name, c.authorization]));
   assert.deepEqual(auth["search.query"], ["search.read"]);
@@ -283,6 +286,8 @@ test("12: AppPort discovery describes exactly the capabilities this instance ser
   assert.deepEqual(auth["search.verification.get"], ["search.read"]);
   assert.deepEqual(auth["search.verification.request"], ["search.publish"]);
   assert.deepEqual(auth["search.admin.verification.request"], ["search.admin"]);
+  assert.deepEqual(auth["search.federation.changes"], ["search.federate"]);
+  assert.deepEqual(auth["search.admin.peers.add"], ["search.admin"]);
   // The AppPort binding and REST give the same answer under the same key.
   const viaAppPort = await call("POST", "/appport", keys.reader!.secret, { protocol: "appport/1", type: "request", requestId: "t1", capability: { name: "search.query", version: 1 }, input: { q: "hurricane" } });
   const viaRest = await search(keys.reader!.secret, { q: "hurricane" });

@@ -13,6 +13,26 @@ development branch of this repository.
 | 6 | Universal capability discovery (AppPort, A2A, MCP, OpenAPI) | `6572b16` | implemented, tested |
 | 7 | Publisher onboarding, ownership, registration | `3e80d45`, `1947eb9` | implemented, tested |
 | 8 | Independent verification and ecosystem intelligence | branch `claude/slice-8-verification` | implemented, tested; see [report](docs/architecture/0009-slice-8-verification.md) |
+| 9 | Federated search network; identity bound to retrieval authority | branch `claude/slice-9-federation` (on top of Slice 8) | implemented, tested; see [report](docs/architecture/0010-slice-9-federation.md) |
+
+## Slice 9 at a glance
+
+| Area | State |
+|---|---|
+| Identity bound to retrieval authority (fixes cross-origin attachment found in Slice 8) | implemented, tested; attack tests fail on Slice 8, pass now |
+| Network identity, read-only export feed (`appport-search-federation` v1) with epoch-bound cursors | implemented, tested |
+| Peers: pinned identity, env-var credentials, policy, pull sync on the existing worker, backoff, history | implemented, tested |
+| Imports as separate resources under the peer's authority; remote evidence as labelled claims | implemented, tested |
+| Independent local verification of imports; declared-consistency; `same-contract` association | implemented, tested |
+| Search results and capability detail: origin, publisher, first network, introducing peer, both verification views | implemented, tested |
+| CLI, REST, AppPort operations, `/ui/federation` page | implemented, tested (CLI through the real binary; UI in a real browser) |
+| Two separate installations end to end (A as its own process) | implemented, tested |
+| Signed records, transitive federation, push/gossip, re-adding a removed peer | not built (see [ADR 0008](docs/adr/0008-federation-trust-and-provenance.md)) |
+| Federation between installations on the public internet | not run (not authorized) |
+
+Federation guide: [docs/guides/federation.md](docs/guides/federation.md). Protocol:
+[docs/federation/protocol.md](docs/federation/protocol.md). Security invariants:
+[docs/federation/security.md](docs/federation/security.md).
 
 ## Slice 8 at a glance
 

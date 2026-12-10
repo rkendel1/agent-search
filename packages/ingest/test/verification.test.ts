@@ -114,7 +114,9 @@ test("A2A: a descriptor check retrieves only the card, records a fingerprinted p
   assert.match(contract.fingerprint, /^sha256:[0-9a-f]{64}$/);
   assert.equal(contract.version, "2.1.0");
   assert.equal(contract.complete, true);
-  assert.equal(contract.items, 4, "the card, its two skills and its provider organization");
+  // The card's provider (example.com) is another origin: the card states it (inside the card's
+  // own item) but cannot speak for that organization, so no separate organization item.
+  assert.equal(contract.items, 3, "the card and its two skills");
   assert.equal((status.schedule as { state: string }).state, "waiting");
 
   const history = await t.verifier.history(id, PUBLIC);

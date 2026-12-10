@@ -22,6 +22,8 @@ export interface SearchConfig {
   namespace: string;
   /** Services tenant that owns this instance's keys and grants. */
   tenant: string;
+  /** Display name of this installation's federation network (its id is generated and stored). */
+  networkName?: string;
   verifierKey?: string;
   browser: { enabled: boolean; interaction: boolean; concurrency: number };
   worker: { concurrency: number; pollMs: number };
@@ -172,6 +174,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: { da
     ...(storage === "remote" ? { feltdb: { url: feltdbUrl!, ...(env[ENV.feltdbToken] ? { token: env[ENV.feltdbToken] } : {}) } } : {}),
     namespace: file.namespace ?? DEFAULTS.namespace,
     tenant: file.tenant ?? DEFAULTS.tenant,
+    ...((env["APPPORT_SEARCH_NETWORK_NAME"] ?? (file as { networkName?: string }).networkName) ? { networkName: (env["APPPORT_SEARCH_NETWORK_NAME"] ?? (file as { networkName?: string }).networkName)!.slice(0, 100) } : {}),
     ...(verifierKey ? { verifierKey } : {}),
     browser: {
       enabled: bool(env[ENV.browser], ENV.browser) ?? file.browser?.enabled ?? DEFAULTS.browser.enabled,

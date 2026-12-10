@@ -125,7 +125,8 @@ export class WebNetworkAdapter implements NetworkAdapter {
       maxBytes: min("maxBytes"),
       maxWireBytes: min("maxWireBytes"),
       maxCompressionRatio: min("maxCompressionRatio"),
-      sameOriginRedirects: req.sameOriginRedirects ?? this.#max.sameOriginRedirects,
+      // A credential is bound to the origin it was configured for.
+      sameOriginRedirects: request.authorization !== undefined ? true : (req.sameOriginRedirects ?? this.#max.sameOriginRedirects),
     };
   }
 
@@ -331,6 +332,7 @@ export class WebNetworkAdapter implements NetworkAdapter {
         accept: request.accept.join(", "),
         "accept-encoding": "gzip, deflate, br",
       };
+      if (request.authorization !== undefined) headers["authorization"] = request.authorization;
       if (firstHop && request.conditional?.etag) headers["if-none-match"] = request.conditional.etag;
       if (firstHop && request.conditional?.lastModified) headers["if-modified-since"] = request.conditional.lastModified;
       const send = url.protocol === "https:" ? httpsRequest : httpRequest;

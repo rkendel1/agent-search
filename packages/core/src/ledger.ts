@@ -1,5 +1,6 @@
 import { createFeltDB, type AtomicTransactionScope } from "@feltdb/core";
 import {
+  authorityKeys,
   digest,
   identifierKey,
   isStrong,
@@ -7,6 +8,8 @@ import {
   normalizeIdentifiers,
   scopeKeyOf,
   weakKey,
+  withinAuthority,
+  type Authority,
 } from "./identifiers.js";
 import {
   NETWORKS,
@@ -99,7 +102,19 @@ export interface ObserveOptions {
    * publisher) or already registered to it. Otherwise FORBIDDEN and nothing is written.
    */
   registrant?: string;
+  /**
+   * What the caller actually retrieved the content from (or who submitted it). When given,
+   * only strong identifiers within it may resolve to or claim a resource; the rest are kept
+   * as declared identifiers. Callers that record untrusted content must pass it.
+   */
+  authority?: Authority;
 }
+
+/**
+ * Relationship kinds that assert something about the target's authority over, or ownership
+ * of, the source. Under an authority they never reach a target outside it.
+ */
+const AUTHORITY_KINDS: ReadonlySet<RelationshipKind> = new Set(["published_by", "belongs_to", "implements", "exposes"] as RelationshipKind[]);
 
 export interface ObserveResult {
   observationId: string;
@@ -112,7 +127,7 @@ export interface ObserveResult {
   registered?: boolean;
   duplicateCandidates: DuplicateCandidate[];
   relationships: { kind: RelationshipKind; to: string; targetCreated: boolean }[];
-  unresolvedRelationships: { kind: RelationshipKind; candidates: string[] }[];
+  unresolvedRelationships: { kind: RelationshipKind; candidates: string[]; reason?: string }[];
 }
 
 export interface Claim {
@@ -354,6 +369,15 @@ export class ResourceLedger {
     if (!identifiers.some((i) => isStrong(i.scheme))) {
       throw new LedgerError("INVALID_INPUT", "an observation needs at least one strong identifier");
     }
+    let declared: IdentifierInput[] = [];
+    if (options.authority) {
+      const keys = authorityKeys(options.authority);
+      declared = identifiers.filter((i) => isStrong(i.scheme) && !withinAuthority(i, keys));
+      identifiers = identifiers.filter((i) => !isStrong(i.scheme) || withinAuthority(i, keys));
+      if (!identifiers.some((i) => isStrong(i.scheme))) {
+        throw new LedgerError("INVALID_INPUT", `no identifier is within the content's authority (${[...keys].join(", ")}); declared identifiers never establish identity`);
+      }
+    }
     const sourceKey = sourceKeyOf(input.source);
     // An idempotency key is scoped: the same key in another visibility scope is a different
     // observation, never a replay of (and never a way to learn) one recorded elsewhere.
@@ -370,7 +394,7 @@ export class ResourceLedger {
         if (prior) return this.#replay(prior);
       }
       try {
-        return await this.#observeOnce(input, identifiers, sourceKey, observationId, options);
+        return await this.#observeOnce(input, identifiers, sourceKey, observationId, options, declared);
       } catch (error) {
         // A concurrent writer claimed an identifier or changed a record we read: resolve again.
         if (isPrecondition(error) && attempt < MAX_ATTEMPTS) {
@@ -422,7 +446,9 @@ export class ResourceLedger {
     sourceKey: string,
     observationId: string,
     options: ObserveOptions,
+    declared: IdentifierInput[] = [],
   ): Promise<ObserveResult> {
+    const authorityKeySet = options.authority ? authorityKeys(options.authority) : null;
     const now = this.#now().toISOString();
     const scopeKey = scopeKeyOf(input.visibility);
     const type = input.resourceType;
@@ -460,6 +486,10 @@ export class ResourceLedger {
       scopeKey,
       resourceType: type,
       identifiers,
+      ...(declared.length ? { declaredIdentifiers: declared } : {}),
+      ...(options.authority
+        ? { authority: { ...(options.authority.origins?.length ? { origins: [...options.authority.origins] } : {}), ...(options.authority.publisherId ? { publisherId: options.authority.publisherId } : {}), ...(options.authority.networkId ? { networkId: options.authority.networkId } : {}) } }
+        : {}),
       basis: input.basis,
       observedAt: input.observedAt,
       retrievedAt: input.retrievedAt ?? input.observedAt,
@@ -628,6 +658,16 @@ export class ResourceLedger {
       }
       if (!RESOURCE_TYPES.includes(rel.target.type) || !targetIds.some((t) => isStrong(t.scheme))) {
         throw new LedgerError("INVALID_INPUT", `relationship ${i}: target needs a known type and a strong identifier`);
+      }
+      if (authorityKeySet && AUTHORITY_KINDS.has(rel.kind)) {
+        // A claim of authority over (or ownership of) the source reaches only targets the
+        // content's own authority can speak for.
+        const inside = targetIds.filter((t) => isStrong(t.scheme) && withinAuthority(t, authorityKeySet));
+        if (!inside.length) {
+          result.unresolvedRelationships.push({ kind: rel.kind, candidates: [], reason: "target outside the content's authority" });
+          continue;
+        }
+        targetIds = [...inside, ...targetIds.filter((t) => !isStrong(t.scheme))];
       }
       const target = await this.#resolve(scopeKey, rel.target.type, targetIds);
       fence(target.read, C.identifiers);

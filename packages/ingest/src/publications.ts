@@ -245,6 +245,8 @@ export interface PublicationServiceOptions {
    * resource is enrolled for scheduled checks.
    */
   verifier?: VerificationService;
+  /** Federation export feed: told of every write so a changed public publication is re-sequenced. */
+  feed?: { touch(rec: PublicationRecord): Promise<void> };
 }
 
 export class PublicationService {
@@ -256,6 +258,7 @@ export class PublicationService {
   readonly #dns: TxtResolver;
   readonly #insecure: (origin: string) => boolean;
   readonly #verifier: VerificationService | undefined;
+  readonly #feed: { touch(rec: PublicationRecord): Promise<void> } | undefined;
   readonly #watermark: DueWatermark;
   /** In-flight records written before Slice 8 lack the `inFlight` field: read them once per process. */
   #legacyChecked = false;
@@ -276,6 +279,7 @@ export class PublicationService {
     }
     this.#insecure = options.insecureOriginAllowed ?? (() => false);
     this.#verifier = options.verifier;
+    this.#feed = options.feed;
     this.#watermark = new DueWatermark(this.#ledger, "publication-refresh", this.#now);
     const db = this.#db as unknown as { collection(n: string): { createIndex?(c: { name: string; type: "hash"; field: string }): void; listIndexes?(): { name: string }[] } };
     for (const [c, f] of [
@@ -338,6 +342,7 @@ export class PublicationService {
       throw e;
     }
     if (next.dueAt) await this.#watermark.lower(next.dueAt);
+    if (this.#feed) await this.#feed.touch(next);
     return next;
   }
 
@@ -891,7 +896,7 @@ export class PublicationService {
   async #startRun(rec: PublicationRecord) {
     const seed = rec.protocol === "appport" ? { kind: "appport" as const, url: rec.origin } : { kind: "document" as const, url: rec.canonicalUrl, adapter: rec.source.adapter };
     // Bounded: this one document (AppPort discovery counts 3), no follow-ups.
-    return this.#discovery.startRun({ seeds: [seed], visibility: visibilityOfScope(rec.scope), policy: { maxRequests: 4, perHostRequests: 4, maxHosts: 1, maxDepth: 0, followUps: [], maxAttempts: 3 } });
+    return this.#discovery.startRun({ seeds: [seed], visibility: visibilityOfScope(rec.scope), policy: { maxRequests: 4, perHostRequests: 4, maxHosts: 1, maxDepth: 0, followUps: [], maxAttempts: 3, sameOriginRedirects: true } });
   }
 
   async #finishPublish(actor: Actor, rec: PublicationRecord & { __version?: number }, resourceId: string): Promise<PublicationView> {

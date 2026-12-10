@@ -5,7 +5,7 @@ import { createServices } from "@appport/services";
 import { BrowserRuntime } from "@appport/search-browser";
 import { ResourceLedger } from "@appport/search-core";
 import { IndexProjector, IndexReader, SearchApi, readState } from "@appport/search-index";
-import { DiscoveryService, PublicationService, PublishingService, VerificationService } from "@appport/search-ingest";
+import { DiscoveryService, FederationFeed, FederationService, PublicationService, PublishingService, VerificationService } from "@appport/search-ingest";
 import { DestinationPolicy, Retriever, WebNetworkAdapter } from "@appport/search-retrieval";
 import { BRAVE_TERMS_VERSION, ProviderGateway, boundedHttp, braveProvider, type ProviderHttp, type WebSearchProvider } from "@appport/search-web";
 import { KeyManager, OPERATOR_ID, APPLICATION_ID, localPolicyAuthorizer, searchExtension } from "./authority.js";
@@ -41,6 +41,10 @@ export interface RuntimeOptions {
   /** Publication limits (tests shorten intervals). */
   publicationLimits?: ConstructorParameters<typeof PublicationService>[0]["limits"];
   verificationLimits?: ConstructorParameters<typeof VerificationService>[0]["limits"];
+  /** Federation limits (tests shorten intervals and the feed settle window). */
+  federationLimits?: ConstructorParameters<typeof FederationService>[0]["limits"];
+  /** Where peer credentials are read from (default: the process environment). */
+  federationEnv?: (name: string) => string | undefined;
 }
 
 /** Why web search is or is not available, without revealing any credential. */
@@ -87,6 +91,9 @@ export class SearchRuntime {
   readonly publishing: PublishingService;
   readonly publications: PublicationService;
   readonly verification: VerificationService;
+  /** This installation's export feed and its configured peers. */
+  readonly feed: FederationFeed;
+  readonly federation: FederationService;
   readonly projector: IndexProjector;
   readonly reader: IndexReader;
   readonly api: SearchApi;
@@ -128,7 +135,18 @@ export class SearchRuntime {
     this.publishing = new PublishingService({ ledger: this.ledger, services: this.services as never, retriever: this.retriever, ...(options.now ? { now: options.now } : {}) });
     const loopbackOrigins = new Set(config.devLoopbackPorts.flatMap((p) => [`http://127.0.0.1:${p}`, `http://localhost:${p}`, `http://[::1]:${p}`]));
     this.verification = new VerificationService({ ledger: this.ledger, discovery: this.discovery, ...(options.now ? { now: options.now } : {}), ...(options.verificationLimits ? { limits: options.verificationLimits } : {}) });
+    this.feed = new FederationFeed({ ledger: this.ledger, ...(options.now ? { now: options.now } : {}), ...(options.federationLimits ? { limits: options.federationLimits } : {}), ...(config.networkName ? { networkName: config.networkName } : {}) });
+    this.federation = new FederationService({
+      ledger: this.ledger,
+      retriever: this.retriever,
+      verifier: this.verification,
+      selfNetworkId: async () => (await this.feed.network()).networkId,
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.federationLimits ? { limits: options.federationLimits } : {}),
+      ...(options.federationEnv ? { env: options.federationEnv } : {}),
+    });
     this.publications = new PublicationService({
+      feed: this.feed,
       verifier: this.verification,
       ledger: this.ledger,
       publishing: this.publishing,
@@ -142,7 +160,17 @@ export class SearchRuntime {
     });
     this.projector = new IndexProjector({ ledger: this.ledger, owner: `projector-${this.instanceId}`, log: this.log, ...(options.now ? { now: options.now } : {}) });
     this.reader = new IndexReader(this.ledger, options.now ? { now: options.now } : {});
-    this.api = new SearchApi({ ledger: this.ledger, reader: this.reader, projector: this.projector, ...(options.now ? { now: options.now } : {}) });
+    this.api = new SearchApi({
+      ledger: this.ledger,
+      reader: this.reader,
+      projector: this.projector,
+      ...(options.now ? { now: options.now } : {}),
+      federationPolicy: () => this.federation.readerPolicy(),
+      peerStatus: async (id) => {
+        const p = await this.federation.getPeer(id).catch(() => null);
+        return p ? { name: p.name, state: p.status.state, enabled: p.enabled, removed: !!p.removedAt, ...(p.status.lastSuccessAt ? { lastSuccessAt: p.status.lastSuccessAt } : {}), ...(p.status.lastAttemptAt ? { lastAttemptAt: p.status.lastAttemptAt } : {}) } : null;
+      },
+    });
     this.usage = new UsageRecorder(this.db as never, options.now);
     this.providers = new Map((options.providers ?? [mcpRegistryProvider()]).map((p) => [p.id, p]));
     this.browser = config.browser.enabled
@@ -292,6 +320,12 @@ export class SearchWorker {
       if (v.settled || v.started) rt.log("verification.tick", v);
     } catch (e) {
       rt.log("verification.tick-error", { message: (e as Error).message.slice(0, 300) });
+    }
+    try {
+      const f = await rt.federation.tick();
+      if (f.synced) rt.log("federation.tick", f);
+    } catch (e) {
+      rt.log("federation.tick-error", { message: (e as Error).message.slice(0, 300) });
     }
     try {
       await rt.projector.tick();
