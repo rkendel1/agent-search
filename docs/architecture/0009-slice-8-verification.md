@@ -194,3 +194,20 @@ comparison is not exact: the record shapes differ slightly from the Slice 7 benc
   fixtures built from the specifications' samples.
 - **The publisher dashboard does not show verification.** REST, the CLI and the search UI
   do.
+
+## 8. Verification record
+
+- Implementation commit: `9ea4a55` on `claude/slice-8-verification`. Not merged, published
+  or deployed.
+- **Clean clone** of `9ea4a55`, Node v24.22.3: `npm ci` exit 0, `npm test` exit 0.
+  core 40/40, retrieval 13/13, ingest 64/64, index 20/20, browser 12 + 1 skipped, web 20/20,
+  search 84 + 1 skipped (AuthBoundry opt-in). Total 254: 252 pass, 2 skipped, 0 fail.
+- **Repeats**: the ingest (13) and search (10) verification suites passed 3 out of 3 runs.
+- **Restart**: the search suite closes and reopens the runtime on the same data directory.
+  History and schedules survive, and a full index rebuild returns identical results and
+  ranking factors. Container replacement was not exercised separately: the clean clone is
+  the closest equivalent.
+- **AuthBoundry conformance** (`AUTHBOUNDRY_CHECKOUT=/home/user/authboundry`, AuthBoundry
+  `b41ffaa`): 10/10.
+- **Not done**: live public-internet verification, a publisher dashboard view, and an
+  example project for verification (the guide's commands cover it).
