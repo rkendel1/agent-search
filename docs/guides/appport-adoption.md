@@ -89,8 +89,15 @@ The application enforces its own policy. In the example:
 Without one, the call fails with `FORBIDDEN` and `details.reason: "GRANT_REQUIRED"`.
 
 Grants are issued by the authority the application trusts:
-- In production that is AuthBoundry, behind AppPort's `DelegatedAuthorityVerifier` hook. This path is **designed, not tested here**, because AuthBoundry is not available in this environment.
-- The example uses AppPort's `MemoryDelegatedAuthority` through the same hook.
+- The example uses AppPort's `MemoryDelegatedAuthority`, through AppPort's `delegatedAuthorityAuthorizer` hook.
+- AuthBoundry does **not** plug into that hook. It replaces the application's authorizer with `createAuthBoundryAuthorizer` (`@authboundry/core/appport`):
+  - the caller's `invocation.actor` is the person AuthBoundry decides for;
+  - `invocation.grantRef`, when sent, is the exact grant it decides from;
+  - a call that names no one gets only the caller's own authority.
+
+  This needs AuthBoundry 1.21.0 (unreleased; the correction is on its `claude/fervent-knuth-hipw8q` branch) and `@appport/core` 1.13.0 or later. It is tested against a real local AuthBoundry by AuthBoundry's `conformance/appport-delegation` suite, and by Search's opt-in `authboundry-conformance` test.
+
+  This replaces an earlier, incorrect statement that AuthBoundry implements the hook and was unavailable here. See [ADR 0006, Correction 1](../adr/0006-capability-discovery-and-appport-adoption.md#correction-1-2026-12-10-the-authboundry-integration).
 
 Search cannot mint, request or forward grants.
 

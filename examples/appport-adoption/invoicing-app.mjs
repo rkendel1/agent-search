@@ -97,8 +97,9 @@ function capabilities(release, store, counter) {
 /**
  * Start the application. `authority` is the application's own grant store: a consequential
  * capability (invoice.create, invoice.void) needs a delegated grant from it in addition to the
- * caller's permission. In production this is where AuthBoundry plugs in, through the same
- * `delegatedAuthorityAuthorizer` hook; this example uses AppPort's in-memory authority.
+ * caller's permission. This example uses AppPort's in-memory authority behind AppPort's
+ * `delegatedAuthorityAuthorizer` hook. AuthBoundry is not that hook: an application using it
+ * replaces the authorizer with `createAuthBoundryAuthorizer` (see ADR 0006, Correction 1).
  *
  * `publish(release)` replaces the running release in place (same origin), the way a deployment
  * would, so a manifest change can be observed by anyone who looks again.

@@ -26,7 +26,7 @@ A probe served a two-capability application with the real `@appport/server` and 
 | Connect, explicitly | `AppPort.discover({ origin, transports })` (`@appport/client`) with `createHttpTransport` (`@appport/transport-http`) |
 | Read the live contract | `AppPortClient.load()` (the `appport.manifest` capability) |
 | Invoke | `AppPortClient.call(name, input, { invocation: { grantRef } })` |
-| Authority | `delegatedAuthorityAuthorizer` with the `DelegatedAuthorityVerifier` hook. AuthBoundry implements the hook; `MemoryDelegatedAuthority` is AppPort's local reference implementation. Refusals carry `DELEGATION_REFUSALS` reasons. |
+| Authority | `delegatedAuthorityAuthorizer` with the `DelegatedAuthorityVerifier` hook. AuthBoundry implements the hook *(incorrect: AuthBoundry is a whole `Authorizer`; see [ADR 0006, Correction 1](../adr/0006-capability-discovery-and-appport-adoption.md#correction-1-2026-12-10-the-authboundry-integration))*; `MemoryDelegatedAuthority` is AppPort's local reference implementation. Refusals carry `DELEGATION_REFUSALS` reasons. |
 | Serving the example application | `createApplication`, `defineCapability`, `createServer` with `publication`, `serve` |
 
 ### Existing Search functionality (kept)
@@ -54,7 +54,7 @@ A probe served a two-capability application with the real `@appport/server` and 
 
 ### Blocked by missing upstream capabilities
 
-- **AuthBoundry is not installed or available.** The tested authority path uses AppPort's `MemoryDelegatedAuthority` through the same `DelegatedAuthorityVerifier` hook AuthBoundry implements. Grant issuance in the example is the application operator's step, not Search's.
+- **AuthBoundry is not installed or available.** *(Incorrect: it was available and testable; see [ADR 0006, Correction 1](../adr/0006-capability-discovery-and-appport-adoption.md#correction-1-2026-12-10-the-authboundry-integration) and the [Slice 5.5 report](0006-slice-5-5-authboundry-correction.md).)* The tested authority path uses AppPort's `MemoryDelegatedAuthority` through the same `DelegatedAuthorityVerifier` hook AuthBoundry implements. Grant issuance in the example is the application operator's step, not Search's.
 - **There is no standard machine-readable MCP tool document.** Tools come only from publisher submissions of `tools/list` results.
 
 ## 1. What was built
@@ -128,7 +128,7 @@ The walkthrough itself runs as a subprocess in the suite (acceptance 27). The CL
 - **Search grants nothing.** A Search key authenticates to Search only. The application answered `UNAUTHORIZED` to one.
 - Search reads only public discovery documents, anonymously.
 - **The application decides.** Permission comes from its own authentication. Consequential capabilities also need a delegated grant, through `delegatedAuthorityAuthorizer`.
-- **Untested:** AuthBoundry. It is not available here. The example uses AppPort's `MemoryDelegatedAuthority` behind the same `DelegatedAuthorityVerifier` hook, so the AuthBoundry path is designed but not exercised.
+- **Untested:** AuthBoundry. It is not available here. *(Incorrect; tested in Slice 5.5: see the [Slice 5.5 report](0006-slice-5-5-authboundry-correction.md).)* The example uses AppPort's `MemoryDelegatedAuthority` behind the same `DelegatedAuthorityVerifier` hook, so the AuthBoundry path is designed but not exercised.
 - Search's own authorization (keys, scopes, `localPolicyAuthorizer`) is unchanged.
 
 ## 5. Tests
@@ -198,10 +198,10 @@ These cover publication, manifest, the HTTP binding, permission checks and deleg
 
 - **Implemented and tested:** everything in sections 1 and 3.
 - **Designed, not tested:**
-  - AuthBoundry as the grant authority (hook only);
+  - AuthBoundry as the grant authority (hook only); *(superseded by Slice 5.5)*
   - a semantic matching adapter (no interface code was written; the explanation format would carry it).
 - **Blocked:**
-  - AuthBoundry is not available;
+  - AuthBoundry is not available; *(incorrect; see Slice 5.5)*
   - there is no standard MCP tool document, so tools come only from publisher submissions;
   - Connect and Use for MCP, OpenAPI and A2A: Search offers none, by design.
 - **Not done:**

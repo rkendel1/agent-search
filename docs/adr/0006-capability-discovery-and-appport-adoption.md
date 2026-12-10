@@ -24,7 +24,7 @@ The risk is that Search grows a second contract format, a second discovery proto
    - Developer connection: `AppPort.discover` with a transport.
    - Live contract: `AppPortClient.load()`.
    - Invocation: `AppPortClient.call`.
-   - Authority: the application's `DelegatedAuthorityVerifier`, which AuthBoundry implements.
+   - Authority: the application's `DelegatedAuthorityVerifier`, which AuthBoundry implements. *(Incorrect as written: see [Correction 1](#correction-1-2026-12-10-the-authboundry-integration).)*
 
    Search adds no protocol. Schemas are recorded only from manifest bytes whose `capabilityDigest` equals the reference `discoverApplication` verified.
 3. **One discovery API.**
@@ -52,4 +52,61 @@ The risk is that Search grows a second contract format, a second discovery proto
 
 - A developer does more steps than a "one-click connect". Each step is done by the system that owns it, and is visible.
 - Search's records can lag the live application. The comparison helper makes that visible, and re-ingestion fixes it.
-- The grant shown in the example comes from AppPort's in-memory authority. AuthBoundry is not available in this environment, so the AuthBoundry path is designed through the same hook but **untested** here.
+- The grant shown in the example comes from AppPort's in-memory authority. AuthBoundry is not available in this environment, so the AuthBoundry path is designed through the same hook but **untested** here. *(Incorrect as written: see [Correction 1](#correction-1-2026-12-10-the-authboundry-integration).)*
+
+## Correction 1 (2026-12-10): the AuthBoundry integration
+
+The decision above (Search discovers; the application and its authority decide; Search never
+invokes or authorizes) stands. Two statements about AuthBoundry were wrong. They are kept above,
+marked, rather than rewritten.
+
+**What was wrong.**
+
+1. "AuthBoundry implements `DelegatedAuthorityVerifier`." It does not. AuthBoundry integrates with
+   AppPort as a whole `Authorizer`: `createAuthBoundryAuthorizer` in `@authboundry/core/appport`. It
+   asks AuthBoundry's decision API (`POST /_authboundry/authorize/check`) through
+   `createAuthBoundryEnforcer`. AppPort's `delegatedAuthorityAuthorizer` hook is not involved.
+2. "AuthBoundry is not available in this environment." It was available. It is open source, and
+   `@authboundry/local` runs its native server on loopback. The AuthBoundry path could have been
+   tested in Slice 5, and was not.
+
+**What testing it showed.** These are defects in AuthBoundry, fixed there and not in Search:
+
+- AuthBoundry 1.20.0 lent an agent "the first live delegation" anyone had granted when a request
+  named no delegator. An agent's unnamed calls were allowed once anybody granted it. The decision
+  did not say whose authority it used. Revoking one of two grants left the agent allowed.
+- Its AppPort authorizer never passed the invocation actor as `onBehalfOf`. It also blocked
+  AppPort's own `appport.manifest`, so `AppPort.discover` failed unless the application listed the
+  built-ins as public capabilities.
+- It pinned `@appport/core` 1.8.0 as a dependency. An application on 1.14.0 therefore got a second,
+  older copy. AppPort passes the invocation context to authorizers only from 1.13.0.
+
+**The integration model as tested.**
+
+| Concern | Owner | How |
+|---|---|---|
+| Who the caller is | The application (AppPort `authenticate`) | Its own credentials. A Search API key is not one of them |
+| On whose behalf, under which grant | AppPort invocation context | `invocation.actor` → AuthBoundry `onBehalfOf`; `invocation.grantRef` → the exact `delegation_id` |
+| Whether it is allowed | AuthBoundry | No actor: the caller's own authority only. An actor: only that person's delegation to the caller. A named grant: exactly that grant |
+| What the handler may rely on | AppPort | `context.invocation.verified` (actor and grant as AuthBoundry decided them) and `context.authorizationDecision.decisionId` |
+| AppPort's framework capabilities | AuthBoundry's authorizer, by AppPort's contract | `appport.manifest` and `appport.ping` with no required permission are answered without conferring anything. There is no public-capability workaround |
+| Finding the capability | Search | Public manifest only. It does not invoke, authorize, or hold credentials for the application |
+
+**Where it is implemented and tested.**
+
+- AuthBoundry branch `claude/fervent-knuth-hipw8q` (1.21.0, not released). It contains the
+  delegation rule on every path (check route, boundary runtime, mesh, AppPort authorizer), the
+  breaking-change changelog entry and upgrade note, and the reusable suite
+  `conformance/appport-delegation`.
+- That suite passes against `@appport/core` 1.13.0 (the oldest supported) and 1.14.0 (Search's).
+  Each run uses a fresh install with a single `@appport/core` copy.
+- Search's `packages/search/test/authboundry-conformance.test.ts` runs the same suite against
+  Search's own installed AppPort packages. It then checks that Search discovers the
+  AuthBoundry-protected application without executing or authorizing anything. It is opt-in
+  (`AUTHBOUNDRY_CHECKOUT`) and is skipped with a stated reason when no AuthBoundry checkout is given.
+- [Slice 5.5 report](../architecture/0006-slice-5-5-authboundry-correction.md).
+
+**What Search changed.** Documentation, and the opt-in test. Search has no authorization code for
+this: no workaround, no grant handling, and no execution bridge. The example application keeps
+AppPort's `MemoryDelegatedAuthority` for the dependency-free walkthrough.
+

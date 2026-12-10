@@ -71,8 +71,8 @@ try {
   } catch (e) {
     say("app", `refused without a grant: ${e.code} ${e.details?.reason ?? ""}`);
   }
-  // The grant is issued by the application's authority (AuthBoundry in production; AppPort's
-  // in-memory authority here), for this worker, this capability, on behalf of this user.
+  // The grant is issued by the application's authority (here AppPort's in-memory authority;
+  // with AuthBoundry, a person's delegation), for this worker, this capability, on behalf of this user.
   const actor = { type: "user", id: "owner-1" };
   const grant = app.authority.issueGrant({ worker: "billing-worker", actor, capabilities: [target.capability] });
   say("app", `the application's authority issued grant ${grant.ref} for ${target.capability}`);

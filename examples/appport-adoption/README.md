@@ -17,4 +17,4 @@ The application can also be run on its own (`node examples/appport-adoption/invo
 
 The guide is [docs/guides/appport-adoption.md](../../docs/guides/appport-adoption.md). `packages/search/test/adoption.test.ts` runs both files as part of the test suite.
 
-The grant in the walkthrough comes from AppPort's `MemoryDelegatedAuthority`. A production application would use AuthBoundry through the same `DelegatedAuthorityVerifier` hook; that path is not tested here.
+The grant in the walkthrough comes from AppPort's `MemoryDelegatedAuthority`. A production application using AuthBoundry replaces the authorizer with `createAuthBoundryAuthorizer` (`@authboundry/core/appport`); AuthBoundry does not implement the `DelegatedAuthorityVerifier` hook. See [ADR 0006, Correction 1](../../docs/adr/0006-capability-discovery-and-appport-adoption.md#correction-1-2026-12-10-the-authboundry-integration).
