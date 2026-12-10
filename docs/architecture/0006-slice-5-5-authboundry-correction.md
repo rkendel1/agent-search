@@ -64,8 +64,9 @@ variables break one AuthBoundry bridge test on `main` too.
 |---|---|
 | Rust: server, runtime, authz and boundary crates | 352 passed, 0 failed, 4 ignored |
 | Rust: full workspace, first run (`cargo test --workspace --release`) | 582 passed, **4 failed**, 4 ignored |
-| JS suite (`npm test`) | 74/74 |
-| `@authboundry/local` suite, against the source-built server | 15/15 |
+| Rust: full workspace, final tree (`b41ffaa`), 81 test binaries | 586 passed, 0 failed, 4 ignored |
+| JS suite (`npm test`), final tree | 74/74 |
+| `@authboundry/local` suite, against the server built from the final tree | 15/15 |
 | `conformance/appport-delegation`, `@appport/core` 1.13.0 + server 1.5.0 | 9/9, one `@appport/core` copy installed |
 | `conformance/appport-delegation`, `@appport/core` 1.14.0 + server 1.5.1 | 9/9, one `@appport/core` copy installed |
 | `release-manifest.mjs check` | OK |
@@ -79,10 +80,18 @@ first run:
   to name a delegator. `x-on-behalf-of` was added, and the tests use it. They now also assert that
   the agent's unnamed request is denied (`delegation_missing`).
 
-**Pending.** The second full workspace run, after that fix, is still running. Its result is
-recorded in the follow-up commit. Until it passes, the AuthBoundry branch is not ready to merge.
+A second full workspace run then failed 1 test (585 passed): `agents_act_within_their_delegation`
+expected the boundary context to name the delegator. The boundary now projects the grant that
+decided the request (looked up by the decision's `delegation_id`) into its context. Routes that are
+only authenticated carry no delegation, because an unverified `x-on-behalf-of` claim is not
+projected. The example's create-invoice response reports `delegated_by`, and the test asserts it.
 
-**Search.** The full suite, with `AUTHBOUNDRY_CHECKOUT` pointing at the AuthBoundry branch, ran 189
+The final run, on AuthBoundry `b41ffaa` (after `c5de0b8`), is the table above: the full Rust
+workspace, the JS suite, the local suite and both conformance sets, all run in one sequence on the
+same tree with the binary rebuilt first.
+
+**Search.** The full suite, with `AUTHBOUNDRY_CHECKOUT` pointing at AuthBoundry `b41ffaa` and its
+rebuilt binary, ran 189
 tests: 188 passed, 1 skipped (the existing env-gated external CDP test), 0 failed. These include:
 
 - the 9 AuthBoundry conformance tests, run on Search's own AppPort packages (`@appport/core` 1.14.0,
