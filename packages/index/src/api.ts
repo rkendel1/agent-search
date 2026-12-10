@@ -403,6 +403,7 @@ export class SearchApi {
           labels: p.evidence.labels,
           documentation: docs,
           ...(typeof p.display["appport.application.id"] === "string" ? { appportApplicationId: p.display["appport.application.id"] } : {}),
+          ...(await this.#publisherOf(p, viewer, now)),
         });
       } catch {
         // Not visible to this caller: not part of the answer.
@@ -520,6 +521,38 @@ export class SearchApi {
         events: events.filter(inTime).map((e) => ({ kind: e.kind, from: e.from ?? null, to: e.to, at: e.at, reason: e.reason ?? null })),
       },
       next: nextSteps({ kind, origin, name: appportName, version: facet.version, applicationId: appportProvider?.appportApplicationId as string | undefined, usable, reference: reference?.state, digest: sourced("appport.capabilityDigest")?.value as string | undefined, interfaces: d["interfaces"], active: view.resource.status === "active", native, display: d, providers: providerFacts }),
+    };
+  }
+
+  /**
+   * Who registered a provider and what ownership evidence exists for it, read from the ledger
+   * at request time. Registration is a publisher's claim of the resource; ownership is a
+   * recorded check of its origin. Neither verifies the capability or grants anything.
+   */
+  async #publisherOf(p: Awaited<ReturnType<ResourceLedger["describe"]>>, viewer: Viewer, now: Date) {
+    const reg = await this.#ledger.getRegistration(p.resource.id, viewer).catch(() => null);
+    const ownership = Object.entries(p.evidence.dimensions["ownership"]?.targets ?? {}).map(([target, t]) => ({
+      target,
+      state: t.state === "verified" && t.expiresAt && t.expiresAt <= now.toISOString() ? "expired" : t.state,
+      method: t.method,
+      checkedAt: t.checkedAt,
+      ...(t.expiresAt ? { expiresAt: t.expiresAt } : {}),
+    }));
+    if (!reg && !ownership.length) return {};
+    let identity: { id: string; name?: string; kind?: string } | undefined;
+    if (reg) {
+      const rec = await this.#ledger.getPublisher(reg.publisherId, viewer).catch(() => null);
+      identity = { id: reg.publisherId, ...(rec ? { name: rec.name, kind: rec.kind ?? "individual" } : {}) };
+    }
+    const current = reg ? ownership.find((o) => o.target === `publisher:${reg.publisherId}`) : undefined;
+    return {
+      publisher: {
+        registered: !!reg,
+        ...(identity ? { identity, registeredAt: reg!.registeredAt } : {}),
+        ownership: current ?? { state: "not-checked" },
+        ...(ownership.length > (current ? 1 : 0) ? { otherOwnershipRecords: ownership.filter((o) => o !== current) } : {}),
+        note: "Registration is the publisher's claim to this resource. An ownership check records that the publisher controlled the origin (HTTPS file or DNS record) when checked. Neither verifies this capability, its behaviour or its contract, and neither grants any authority to use it.",
+      },
     };
   }
 

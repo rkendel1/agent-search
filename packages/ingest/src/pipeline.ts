@@ -62,7 +62,9 @@ export type Seed =
   /** Retrieve one explicitly supplied document with a named adapter. */
   | { kind: "document"; url: string; adapter: string }
   /** A page of the MCP Registry API. Follows nextCursor within maxRegistryPages. */
-  | { kind: "mcp-registry"; url: string };
+  | { kind: "mcp-registry"; url: string }
+  /** AppPort's own public discovery of one origin, and nothing else (publications). */
+  | { kind: "appport"; url: string };
 
 export type TaskStatus = "pending" | "succeeded" | "not-modified" | "absent" | "failed" | "dead-letter" | "skipped";
 
@@ -270,6 +272,7 @@ export class DiscoveryService {
       return [{ kind: "document", url: seed.url, adapter: seed.adapter, rule: "seed:document", depth: 0 }];
     }
     if (seed.kind === "mcp-registry") return [{ kind: "document", url: seed.url, adapter: "mcp-registry", rule: "seed:mcp-registry", depth: 0 }];
+    if (seed.kind === "appport") return [{ kind: "appport", url: new URL(seed.url).origin, rule: "seed:appport", depth: 0 }];
     const origin = new URL(seed.url).origin;
     return [
       { kind: "appport", url: origin, rule: "origin-probe:appport", depth: 0 },

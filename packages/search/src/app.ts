@@ -3,11 +3,11 @@ import { createApplication, defineCapability } from "@appport/core";
 import { AppPortError, errors, type JsonValue, type Principal, type Session } from "@appport/protocol";
 import { fromJSONSchema } from "@appport/schema";
 import type { BrowserRuntime, InspectResult, PageCapture } from "@appport/search-browser";
-import { visibilityOfScope } from "@appport/search-core";
+import { LedgerError, visibilityOfScope, type ResourceLedger } from "@appport/search-core";
 import { SearchError, type SearchApi } from "@appport/search-index";
-import { DOCUMENT_ADAPTERS, summarizeRun, type DiscoveryService, type Seed } from "@appport/search-ingest";
+import { DOCUMENT_ADAPTERS, PublishingError, publishScopes, publisherSession, summarizeRun, type DiscoveryService, type PublicationService, type Seed } from "@appport/search-ingest";
 import type { createServices } from "@appport/services";
-import { APPLICATION_ID, type Grant, type KeyManager, type Permission } from "./authority.js";
+import { APPLICATION_ID, AuthorityError, OPERATOR_ID, PUBLISHER_KEY_PERMISSIONS, type Grant, type KeyManager, type Permission } from "./authority.js";
 import type { SearchConfig } from "./config.js";
 import type { RateLimiter, UsageRecorder } from "./limits.js";
 import type { SearchProvider } from "./providers.js";
@@ -59,6 +59,8 @@ export interface AppDeps {
   config: SearchConfig;
   api: SearchApi;
   discovery: DiscoveryService;
+  ledger: ResourceLedger;
+  publications: PublicationService;
   keys: KeyManager;
   services: Services;
   browser?: BrowserRuntime | undefined;
@@ -104,6 +106,30 @@ const FILTERS = {
 
 function toAppPortError(e: unknown): AppPortError {
   if (AppPortError.is(e)) return e;
+  if (e instanceof PublishingError) {
+    const details = e.details as JsonValue;
+    if (e.details["conflict"]) return new AppPortError("CONFLICT", e.message, { details, retryable: true });
+    if (e.details["rateLimited"]) return new AppPortError("RATE_LIMITED", e.message, { details, retryable: true });
+    switch (e.code) {
+      case "INVALID_INPUT":
+        return errors.invalidInput(e.message, details);
+      case "NOT_FOUND":
+        return errors.notFound(e.message);
+      case "FORBIDDEN":
+        return errors.forbidden(e.message, details);
+      case "CHALLENGE_FAILED":
+        return new AppPortError("search.CHALLENGE_FAILED", e.message, { details });
+      case "UNAUTHENTICATED":
+        return errors.unauthorized(e.message);
+    }
+  }
+  if (e instanceof LedgerError) {
+    if (e.code === "NOT_FOUND") return errors.notFound(e.message);
+    if (e.code === "FORBIDDEN") return errors.forbidden(e.message);
+    if (e.code === "INVALID_INPUT") return errors.invalidInput(e.message);
+    if (e.code === "CONFLICT") return new AppPortError("CONFLICT", e.message);
+  }
+  if (e instanceof AuthorityError) return e.code === "NOT_FOUND" ? errors.notFound(e.message) : errors.invalidInput(e.message);
   if (e instanceof SearchError) {
     const details = e.details as JsonValue;
     switch (e.code) {
@@ -127,7 +153,7 @@ function toAppPortError(e: unknown): AppPortError {
 }
 
 /** Extension error codes and their HTTP statuses, for both REST and the AppPort HTTP binding. */
-export const ERROR_STATUS: Readonly<Record<string, number>> = { "search.CURSOR_STALE": 409, "search.UNAVAILABLE": 503, "search.BUDGET_EXHAUSTED": 429 };
+export const ERROR_STATUS: Readonly<Record<string, number>> = { "search.CURSOR_STALE": 409, "search.UNAVAILABLE": 503, "search.BUDGET_EXHAUSTED": 429, "search.CHALLENGE_FAILED": 422 };
 
 function pageView(p: PageCapture, includeHtml: boolean) {
   const { renderedHtml, screenshot, ...rest } = p;
@@ -160,7 +186,8 @@ export function createSearchApplication(deps: AppDeps) {
       }
       try {
         // The policy decision point, through AppPort Services (AuthBoundry in a managed deployment).
-        await services.authorize(permission, principal, { type: "searchindex", id: name, attributes: { scope: grant.scopes.join(",") } });
+        // A publishing decision also names the publisher the key acts for (checked by the policy point).
+        await services.authorize(permission, principal, { type: "searchindex", id: name, attributes: { scope: grant.scopes.join(","), ...(permission === "search.publish" ? { publisher: grant.publisherId ?? "" } : {}) } });
       } catch (e) {
         await record("denied", {}, (e as { code?: string }).code ?? "DENIED");
         throw errors.forbidden(`not permitted: ${permission}`);
@@ -401,6 +428,123 @@ export function createSearchApplication(deps: AppDeps) {
     } as never),
   ];
 
+
+  // ------------------------------------------------------------------ publishing
+  //
+  // A publisher key (search.read + search.publish, issued for one publisher) manages that
+  // publisher's publications. Every operation passes the same policy point as the rest of
+  // Search; the decision checks the key's publisher. Publishing records claims and evidence;
+  // it grants no authority over the published capabilities and changes no ranking.
+  const pubs = deps.publications;
+  const session = async (grant: Grant) => {
+    const s = grant.publisherId ? await publisherSession(deps.ledger, grant.publisherId, grant.id) : null;
+    if (!s) throw new PublishingError("FORBIDDEN", "this key does not act for an active publisher");
+    return { kind: "publisher" as const, session: s };
+  };
+  const ID = { type: "string", minLength: 1, maxLength: 100 };
+  const REASON = { type: "string", maxLength: 300 };
+  const publishCap = (name: string, description: string, input: ReturnType<typeof obj>, fn: (input: never, actor: Awaited<ReturnType<typeof session>>, grant: Grant) => Promise<unknown>, effect: "observation" | "consequential" = "consequential") =>
+    defineCapability({
+      name,
+      version: 1,
+      description,
+      effect,
+      authorization: ["search.publish"],
+      input,
+      output: anyObject,
+      handler: op(name, "search.publish", async (input, { grant }) => ({ output: await fn(input as never, await session(grant), grant) })),
+    } as never);
+  const adminCap = (name: string, description: string, input: ReturnType<typeof obj>, fn: (input: never) => Promise<unknown>) =>
+    defineCapability({ name, version: 1, description, effect: "consequential", authorization: ["search.admin"], input, output: anyObject, handler: op(name, "search.admin", async (input) => ({ output: await fn(input as never) })) } as never);
+  const operator = { kind: "operator" as const, id: OPERATOR_ID };
+
+  capabilities.push(
+    publishCap("search.publisher.get", "This publisher: identity, the scopes it may publish into, its keys (no secrets) and recent audit events.", obj({}), async (_i, actor) => {
+      const p = actor.session.publisher;
+      const keys = (await deps.keys.list()).filter((k) => k.publisherId === p.id).map(({ tenant: _t, ...k }) => k);
+      return { publisher: { id: p.id, name: p.name, kind: p.kind ?? "individual", ...(p.organizationId ? { organizationId: p.organizationId } : {}), status: p.status, createdAt: p.createdAt }, scopes: publishScopes(p), keys, audit: await pubs.auditFor(p.id, 50) };
+    }, "observation"),
+    publishCap("search.publisher.keys.create", "Issue another key for this publisher (search.read + search.publish, its scopes). The secret is shown once.", obj({ name: { type: "string", minLength: 1, maxLength: 100 } }, ["name"]), async (i: { name: string }, actor) => {
+      const p = actor.session.publisher;
+      const r = await deps.keys.create({ name: i.name, owner: `publisher:${p.id}`, permissions: [...PUBLISHER_KEY_PERMISSIONS], scopes: publishScopes(p), publisherId: p.id });
+      await pubs.audit({ actor: `publisher:${p.id}`, credentialId: actor.session.credentialId, publisherId: p.id, action: "key.create", outcome: "ok", detail: { keyId: r.grant.id } });
+      return { secret: r.secret, key: r.grant };
+    }),
+    publishCap("search.publisher.keys.rotate", "Replace one of this publisher's keys: a new secret; the old one stops working at once.", obj({ id: ID }, ["id"]), async (i: { id: string }, actor) => {
+      const p = actor.session.publisher;
+      const g = await deps.keys.grant(i.id);
+      if (!g || g.publisherId !== p.id) throw new PublishingError("NOT_FOUND", "key not found");
+      const r = await deps.keys.rotate(i.id);
+      await pubs.audit({ actor: `publisher:${p.id}`, credentialId: actor.session.credentialId, publisherId: p.id, action: "key.rotate", outcome: "ok", detail: { keyId: i.id, replacedBy: r.grant.id } });
+      return { secret: r.secret, key: r.grant, replaced: r.replaced };
+    }),
+    publishCap("search.publisher.keys.revoke", "Revoke one of this publisher's keys (it may be the key making the request).", obj({ id: ID }, ["id"]), async (i: { id: string }, actor) => {
+      const p = actor.session.publisher;
+      const g = await deps.keys.grant(i.id);
+      if (!g || g.publisherId !== p.id) throw new PublishingError("NOT_FOUND", "key not found");
+      const r = await deps.keys.revoke(i.id);
+      await pubs.audit({ actor: `publisher:${p.id}`, credentialId: actor.session.credentialId, publisherId: p.id, action: "key.revoke", outcome: "ok", detail: { keyId: i.id } });
+      const { tenant: _t, ...key } = r;
+      return { key };
+    }),
+    publishCap(
+      "search.publication.create",
+      "Start a publication (a draft): the resource's protocol and canonical URL, and for A2A, OpenAPI or MCP optionally its native document. Nothing reaches the catalog until ownership is verified and it is published. Idempotent per URL and scope.",
+      obj(
+        {
+          protocol: { type: "string", enum: ["appport", "a2a", "mcp", "openapi", "web"] },
+          url: { type: "string", minLength: 1, maxLength: 2000 },
+          document: { type: "string", maxLength: 1_100_000 },
+          tools: { type: "string", maxLength: 1_100_000 },
+          scope: { type: "string", maxLength: 200 },
+          endpoints: strings(20),
+          refreshIntervalHours: { type: "number", minimum: 1, maximum: 720 },
+        },
+        ["protocol", "url"],
+      ),
+      (i, actor) => pubs.create(actor, i),
+    ),
+    publishCap("search.publication.list", "This publisher's publications with their state, ownership, capabilities and next steps.", obj({}), async (_i, actor) => ({ publications: await pubs.list(actor) }), "observation"),
+    publishCap("search.publication.get", "One publication: state, ownership evidence, open challenges with instructions, resource, capabilities, refresh status, last error and next steps.", obj({ id: ID }, ["id"]), (i: { id: string }, actor) => pubs.view(actor, i.id), "observation"),
+    publishCap("search.publication.preview", "What publishing would record (resources, capabilities, findings), from the submitted document or a bounded retrieval of the URL. Writes nothing.", obj({ id: ID }, ["id"]), async (i: { id: string }, actor, grant) => {
+      // A preview of a URL is a retrieval: the same hourly budget as search.retrieve.
+      if ((await usage.count(grant.id, "search.publication.preview", new Date(Date.now() - 3_600_000))) >= config.limits.retrievePerHour) {
+        throw new AppPortError("search.BUDGET_EXHAUSTED", `preview budget exhausted: ${config.limits.retrievePerHour} per hour`, { retryable: true });
+      }
+      return pubs.preview(actor, i.id);
+    }, "observation"),
+    publishCap("search.publication.document", "Replace the submitted native document (kind primary) or the MCP tool list (kind tools). A published publication records it at once as new publisher claims; earlier contracts stay in history.", obj({ id: ID, document: { type: "string", minLength: 1, maxLength: 1_100_000 }, kind: { type: "string", enum: ["primary", "tools"] } }, ["id", "document"]), (i: { id: string; document: string; kind?: "primary" | "tools" }, actor) => pubs.setDocument(actor, i.id, i)),
+    publishCap("search.publication.challenge", "Issue an ownership challenge for the canonical origin: http (a token at /.well-known/appport-search-verification.txt, https only) or dns (a TXT record at _appport-search.<host>). Single use, bound to this publication, expires in 7 days.", obj({ id: ID, method: { type: "string", enum: ["http", "dns"] } }, ["id", "method"]), (i: { id: string; method: "http" | "dns" }, actor) => pubs.requestChallenge(actor, i.id, i.method)),
+    publishCap("search.publication.verify", "Check a challenge now. Success records ownership of the origin for 30 days; failure records the reason and changes nothing else.", obj({ id: ID, challengeId: ID }, ["id", "challengeId"]), (i: { id: string; challengeId: string }, actor) => pubs.verifyChallenge(actor, i.id, i.challengeId)),
+    publishCap("search.publication.publish", "Put a verified publication into the catalog. A submitted document is recorded at once; a URL is read by a bounded discovery run and completes when the worker settles it.", obj({ id: ID }, ["id"]), (i: { id: string }, actor) => pubs.publish(actor, i.id)),
+    publishCap("search.publication.refresh", "Ask Search to read the URL again now (at most once per 10 minutes). Changes become new observations; nothing is removed on a failed or partial read.", obj({ id: ID }, ["id"]), (i: { id: string }, actor) => pubs.requestRefresh(actor, i.id)),
+    publishCap("search.publication.retire", "Withdraw the publication: the resource and its capabilities are retired by the publisher (distinct from being unavailable). History stays readable.", obj({ id: ID, reason: REASON }, ["id"]), (i: { id: string; reason?: string }, actor) => pubs.retire(actor, i.id, i.reason)),
+    publishCap("search.publication.reactivate", "Undo a withdrawal, keeping the same identities. Needs current ownership.", obj({ id: ID, reason: REASON }, ["id"]), (i: { id: string; reason?: string }, actor) => pubs.reactivate(actor, i.id, i.reason)),
+    publishCap("search.publication.visibility", "Change the scope (public or the publisher's organization). After publication this withdraws it from the old scope and creates a draft in the new one.", obj({ id: ID, scope: { type: "string", minLength: 1, maxLength: 200 } }, ["id", "scope"]), (i: { id: string; scope: string }, actor) => pubs.setVisibility(actor, i.id, i.scope)),
+    publishCap("search.publication.history", "Everything recorded: audit events, challenges (no tokens), refresh runs, registration and lifecycle history, observations and ownership evidence.", obj({ id: ID }, ["id"]), (i: { id: string }, actor) => pubs.history(actor, i.id), "observation"),
+    publishCap("search.publication.transfer", "Offer the publication to another publisher. It completes when that publisher accepts and proves ownership of the origin.", obj({ id: ID, toPublisherId: ID }, ["id", "toPublisherId"]), (i: { id: string; toPublisherId: string }, actor) => pubs.offerTransfer(actor, i.id, i.toPublisherId)),
+    publishCap("search.publication.accept", "Accept a transfer offered to this publisher; then request and verify a challenge to complete it.", obj({ id: ID }, ["id"]), (i: { id: string }, actor) => pubs.acceptTransfer(actor, i.id)),
+    adminCap(
+      "search.admin.publishers.create",
+      "Operator: create a publisher identity and its first key (secret shown once).",
+      obj({ name: { type: "string", minLength: 1, maxLength: 200 }, kind: { type: "string", enum: ["individual", "organization"] }, organizationId: { type: "string", pattern: "^[A-Za-z0-9._-]{1,100}$" }, visibility: { type: "string", maxLength: 200 }, contact: { type: "string", maxLength: 200 } }, ["name"]),
+      (i: { name: string; kind?: "individual" | "organization"; organizationId?: string; visibility?: string; contact?: string }) => createPublisher(deps, i),
+    ),
+    adminCap("search.admin.publishers.list", "Operator: every publication on this instance (bounded).", obj({}), async () => ({ publications: await pubs.listAll() })),
+    adminCap(
+      "search.admin.publication",
+      "Operator actions on a publication: suspend, unsuspend, revoke-ownership, transfer (to a publisher, with a reason). Audited.",
+      obj({ id: ID, action: { type: "string", enum: ["suspend", "unsuspend", "revoke-ownership", "transfer"] }, reason: { type: "string", minLength: 1, maxLength: 300 }, toPublisherId: ID }, ["id", "action", "reason"]),
+      async (i: { id: string; action: string; reason: string; toPublisherId?: string }) => {
+        if (i.action === "suspend") return pubs.suspend(operator, i.id, i.reason);
+        if (i.action === "unsuspend") return pubs.unsuspend(operator, i.id, i.reason);
+        if (i.action === "revoke-ownership") return pubs.revokeOwnership(operator, i.id, i.reason);
+        if (!i.toPublisherId) throw new PublishingError("INVALID_INPUT", "toPublisherId is required for transfer");
+        return pubs.forceTransfer(operator, i.id, i.toPublisherId, i.reason);
+      },
+    ),
+  );
+
   if (deps.browser) {
     const browser = deps.browser;
     capabilities.push(
@@ -475,6 +619,25 @@ export function createSearchApplication(deps: AppDeps) {
   return { app, capabilityNames: capabilities.map((c) => (c as unknown as { name: string }).name) };
 }
 
+/** Create a publisher identity and its first key. Used by the operator (CLI and admin API). */
+export async function createPublisher(
+  deps: { ledger: ResourceLedger; keys: KeyManager; publications: PublicationService },
+  input: { name: string; kind?: "individual" | "organization"; organizationId?: string; visibility?: string; contact?: string },
+) {
+  const kind = input.kind ?? "individual";
+  const visibility = input.visibility ?? "public";
+  let v;
+  try {
+    v = visibilityOfScope(visibility);
+  } catch {
+    throw new PublishingError("INVALID_INPUT", `invalid visibility "${visibility}": use "public" or "org:<id>"`);
+  }
+  const publisher = await deps.ledger.createPublisher({ name: input.name.trim(), kind, visibility: v, ...(input.organizationId ? { organizationId: input.organizationId } : {}), ...(input.contact ? { contact: input.contact } : {}) });
+  const key = await deps.keys.create({ name: `${input.name.trim().slice(0, 80)} publisher key`, owner: `publisher:${publisher.id}`, permissions: [...PUBLISHER_KEY_PERMISSIONS], scopes: publishScopes(publisher), publisherId: publisher.id });
+  await deps.publications.audit({ actor: OPERATOR_ID, publisherId: publisher.id, action: "publisher.create", outcome: "ok", detail: { kind, keyId: key.grant.id } });
+  return { publisher, scopes: publishScopes(publisher), secret: key.secret, key: key.grant };
+}
+
 /** Build the AppPort identity for a request carrying an API key. */
 export async function identify(
   keys: KeyManager,
@@ -489,7 +652,16 @@ export async function identify(
   if (!auth) return undefined;
   const origin = request.origin ?? h["origin"];
   // A request from a web page carries its origin. Only keys issued for that origin may be used there.
-  const originAllowed = !origin || auth.grant.origins.includes(origin);
+  // A publisher key may also be used from this instance's own pages (the publisher dashboard at
+  // /ui/publisher, where it is pasted and kept in memory, never embedded): a browser sets both
+  // Origin and Host, so an Origin naming the Host is a same-origin request.
+  let sameOrigin = false;
+  try {
+    sameOrigin = !!origin && !!h["host"] && new URL(origin).host === h["host"];
+  } catch {
+    sameOrigin = false;
+  }
+  const originAllowed = !origin || auth.grant.origins.includes(origin) || (!!auth.grant.publisherId && sameOrigin);
   const sessionId = `ses_${crypto.randomUUID()}`;
   principals.set(sessionId, auth);
   const principal: Principal = { id: auth.grant.id, type: "application", displayName: auth.grant.name, attributes: { owner: auth.grant.owner, keyPrefix: auth.grant.keyPrefix } };

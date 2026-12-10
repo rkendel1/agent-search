@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AppPort Search · Publisher</title>
+<style>
+  body { font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; margin: 32px auto; max-width: 900px; padding: 0 16px; color: #1d2433; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  p.lead { color: #5b6475; margin: 0 0 16px; }
+  form { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+  input, select { padding: 7px 9px; border: 1px solid #c5cbd6; border-radius: 6px; font: inherit; }
+  input.wide { flex: 1; min-width: 240px; }
+  button { padding: 6px 12px; border-radius: 6px; border: 1px solid #c5cbd6; background: #fff; font: inherit; cursor: pointer; }
+  .pub { border: 1px solid #dde1e8; border-radius: 8px; padding: 12px 14px; margin: 10px 0; }
+  .row { margin: 3px 0; }
+  .muted { color: #5b6475; }
+  .err { color: #a3261b; }
+  .state { font-weight: 600; }
+  code, pre { background: #f2f4f8; padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
+  pre { padding: 8px; overflow: auto; max-height: 300px; white-space: pre-wrap; word-break: break-all; }
+  .actions { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<h1>Publisher</h1>
+<p class="lead">Your publications on this Search instance: their state, ownership checks, capabilities and changes. Paste your publisher key; it stays in this tab's memory only. What you see here is what you have claimed and what Search has observed and checked; nothing here is a trust or health score.</p>
+<form id="key-form"><input id="key" class="wide" type="password" autocomplete="off" placeholder="publisher key" aria-label="Publisher key"><button type="submit">Use key</button></form>
+<div id="who" class="muted"></div>
+<div id="app" hidden>
+  <h2>New publication</h2>
+  <form id="create-form">
+    <select id="protocol" aria-label="Protocol"><option value="appport">AppPort</option><option value="a2a">A2A</option><option value="openapi">OpenAPI</option><option value="mcp">MCP</option><option value="web">Web</option></select>
+    <input id="url" class="wide" placeholder="https://example.com/ (canonical URL)" aria-label="URL">
+    <button type="submit">Create draft</button>
+  </form>
+  <div class="muted">Documents (A2A, OpenAPI, MCP server.json) can also be submitted with the CLI or REST API instead of being read from the URL.</div>
+  <h2>Publications</h2>
+  <div id="list"></div>
+  <h2>Keys</h2>
+  <div id="keys"></div>
+</div>
+<div id="msg" class="err"></div>
+<script src="/ui/publisher.js"></script>
+</body>
+</html>

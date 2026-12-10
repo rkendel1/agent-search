@@ -111,3 +111,36 @@ test("verification with an idempotency key is recorded once", async () => {
   const view = await ledger.describe(r.resourceId!, PUBLIC);
   assert.equal(Object.keys(view.evidence.dimensions.protocol.targets).length, 1);
 });
+
+test("register binds an observed resource to one publisher; transfer moves it explicitly and keeps the history", async () => {
+  const ledger = memoryLedger();
+  const { resourceId } = await ledger.observe(agentObservation());
+  const a = await ledger.createPublisher({ name: "A", visibility: { scope: "public" } });
+  const b = await ledger.createPublisher({ name: "B", kind: "organization", organizationId: "b", visibility: { scope: "public" } });
+  const first = await ledger.register(resourceId!, PUBLIC, a.id, `publisher:${a.id}`);
+  assert.equal(first.created, true);
+  // Idempotent for the holder; refused for anyone else, under concurrency too.
+  assert.equal((await ledger.register(resourceId!, PUBLIC, a.id, `publisher:${a.id}`)).created, false);
+  await assert.rejects(ledger.register(resourceId!, PUBLIC, b.id, `publisher:${b.id}`), (e: LedgerError) => e.code === "FORBIDDEN");
+  // A transfer must name the current holder.
+  await assert.rejects(ledger.transferRegistration(resourceId!, PUBLIC, b.id, a.id, "x"), (e: LedgerError) => e.code === "CONFLICT");
+  const moved = await ledger.transferRegistration(resourceId!, PUBLIC, a.id, b.id, `publisher:${b.id}`, "sold");
+  assert.equal(moved.publisherId, b.id);
+  assert.equal((await ledger.getRegistration(resourceId!, PUBLIC))!.publisherId, b.id);
+  const history = await ledger.registrationHistory(resourceId!, PUBLIC);
+  assert.deepEqual(history.map((e) => [e.action, e.publisherId, e.fromPublisherId ?? null, e.reason ?? null]), [
+    ["registered", a.id, null, null],
+    ["transferred", b.id, a.id, "sold"],
+  ]);
+  // An organization publisher needs its organization id.
+  await assert.rejects(ledger.createPublisher({ name: "C", kind: "organization", visibility: { scope: "public" } }), (e: LedgerError) => e.code === "INVALID_INPUT");
+});
+
+test("concurrent registrations of one resource: exactly one publisher wins", async () => {
+  const ledger = memoryLedger();
+  const { resourceId } = await ledger.observe(agentObservation());
+  const pubs = await Promise.all([1, 2, 3, 4].map((i) => ledger.createPublisher({ name: `P${i}`, visibility: { scope: "public" } })));
+  const results = await Promise.allSettled(pubs.map((p) => ledger.register(resourceId!, PUBLIC, p.id, `publisher:${p.id}`)));
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.ok(results.filter((r) => r.status === "rejected").every((r) => ((r as PromiseRejectedResult).reason as LedgerError).code === "FORBIDDEN"));
+});

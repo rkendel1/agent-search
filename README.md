@@ -2,13 +2,14 @@
 
 Universal, evidence-backed discovery of information, agents, capabilities and services, for software and agents.
 
-**Status: Slices 0–6 implemented on a development branch; nothing merged, published or deployed.** `@appport/search` is a standalone, self-hosted search service. It provides:
+**Status: Slices 0–7 implemented on a development branch; nothing merged, published or deployed.** `@appport/search` is a standalone, self-hosted search service. It provides:
 
 - REST and AppPort APIs;
 - API keys;
 - a durable worker;
 - an optional isolated browser;
-- a CLI, a TypeScript client and a drop-in search UI.
+- a CLI, a TypeScript client and a drop-in search UI;
+- publisher onboarding: publisher identities, ownership proven by HTTPS file or DNS TXT record, publication of AppPort, A2A, MCP, OpenAPI and web resources, change detection and lifecycle.
 
 It needs no FeltKit, EVE, Boundry services or model provider. It is not a live web search: it searches what it has recorded, with evidence. Nothing has been deployed or published.
 
@@ -22,9 +23,10 @@ Architecture:
 - [Slice 4 web search and report](docs/architecture/0004-slice-4-web-search.md);
 - [Slice 5 capability discovery and AppPort adoption, and report](docs/architecture/0005-slice-5-capability-discovery.md);
 - [Slice 5.5 AuthBoundry correction](docs/architecture/0006-slice-5-5-authboundry-correction.md);
-- [Slice 6 universal capability discovery, and report](docs/architecture/0007-slice-6-universal-capability-discovery.md).
+- [Slice 6 universal capability discovery, and report](docs/architecture/0007-slice-6-universal-capability-discovery.md);
+- [Slice 7 publisher onboarding, ownership and registration, and report](docs/architecture/0008-slice-7-publisher-onboarding.md).
 
-Guides: [deployment](docs/guides/deployment.md), [browser security](docs/guides/browser-security.md), [AppPort integration](docs/guides/appport-integration.md), [from a search to an AppPort call](docs/guides/appport-adoption.md) (runnable: `node examples/appport-adoption/walkthrough.mjs`), [universal capability discovery](docs/guides/universal-capability-discovery.md) (AppPort, A2A, MCP and OpenAPI through one API, with the protocol support matrix). Decision records are in [`docs/adr/`](docs/adr).
+Guides: [deployment](docs/guides/deployment.md), [browser security](docs/guides/browser-security.md), [AppPort integration](docs/guides/appport-integration.md), [from a search to an AppPort call](docs/guides/appport-adoption.md) (runnable: `node examples/appport-adoption/walkthrough.mjs`), [universal capability discovery](docs/guides/universal-capability-discovery.md) (AppPort, A2A, MCP and OpenAPI through one API, with the protocol support matrix), [publishing](docs/guides/publishing.md) with its [CLI and REST reference](docs/guides/publishing-reference.md) and [ownership, security and trust model](docs/guides/publishing-trust.md) (runnable: `node examples/publisher/walkthrough.mjs`). Decision records are in [`docs/adr/`](docs/adr).
 
 ## Packages
 

@@ -104,7 +104,7 @@ function capabilities(release, store, counter) {
  * `publish(release)` replaces the running release in place (same origin), the way a deployment
  * would, so a manifest change can be observed by anyone who looks again.
  */
-export async function startInvoicingApp({ port = 0, host = "127.0.0.1", release = "1", authority = new MemoryDelegatedAuthority(), application: overrides = {} } = {}) {
+export async function startInvoicingApp({ port = 0, host = "127.0.0.1", release = "1", authority = new MemoryDelegatedAuthority(), application: overrides = {}, files = new Map() } = {}) {
   const store = new Map();
   const counter = { calls: [], requests: [] };
   let current;
@@ -138,6 +138,14 @@ export async function startInvoicingApp({ port = 0, host = "127.0.0.1", release 
   const httpServer = createHttpServer((req, res) => {
     // Every HTTP request this application receives, for the walkthrough's evidence.
     counter.requests.push({ method: req.method, path: req.url, authorization: req.headers.authorization ? "present" : "absent" });
+    // Plain files the operator of this origin serves next to the application, e.g. the
+    // ownership file a Search instance asks a publisher to place (see examples/publisher).
+    const file = req.method === "GET" ? files.get(req.url) : undefined;
+    if (file !== undefined) {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end(file);
+      return;
+    }
     current.listener(req, res);
   });
   await new Promise((resolve) => httpServer.listen(port, host, resolve));
@@ -149,6 +157,8 @@ export async function startInvoicingApp({ port = 0, host = "127.0.0.1", release 
       return current.release;
     },
     authority,
+    /** Static files served at exact paths (path -> text). */
+    files,
     /** Capability handler executions, in order. */
     calls: counter.calls,
     /** HTTP requests received: method, path, whether an Authorization header was sent. */

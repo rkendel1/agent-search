@@ -24,11 +24,13 @@ type AuthorizationDecision = Awaited<ReturnType<ServiceAuthorizer["authorize"]>>
 
 export const APPLICATION_ID = "dev.appport.search";
 export const OPERATOR_ID = "operator:cli";
-export const PERMISSIONS = ["search.read", "search.web", "search.ingest", "search.browse", "search.admin"] as const;
+export const PERMISSIONS = ["search.read", "search.web", "search.ingest", "search.browse", "search.admin", "search.publish"] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 /** Keys used from web pages may only read. */
 /** A browser key is visible in page source: it may search (index, and the web when granted), nothing else. */
 export const BROWSER_KEY_PERMISSIONS: readonly Permission[] = ["search.read", "search.web"];
+/** A publisher key acts for one publisher: it may read the catalog and manage that publisher's publications, nothing else. */
+export const PUBLISHER_KEY_PERMISSIONS: readonly Permission[] = ["search.read", "search.publish"];
 
 export const searchExtension = defineServicesExtension({
   id: "search",
@@ -39,6 +41,8 @@ export const searchExtension = defineServicesExtension({
     { name: "search.ingest", operation: "ingest", effect: "consequential", resource: "searchindex" },
     { name: "search.browse", operation: "browse", effect: "consequential", resource: "searchindex" },
     { name: "search.admin", operation: "admin", effect: "consequential", resource: "searchindex" },
+    // Managing one publisher's publications. The grant names the publisher; the decision checks it.
+    { name: "search.publish", operation: "publish", effect: "consequential", resource: "searchindex" },
   ],
 });
 
@@ -59,6 +63,8 @@ export interface Grant {
   /** Browser origins allowed to use the key. Empty: not usable from a browser. */
   origins: string[];
   requestsPerMinute: number;
+  /** A publisher key: the one publisher it acts for (search.publish is decided against it). */
+  publisherId?: string;
   createdAt: string;
   revokedAt?: string;
   replacedBy?: string;
@@ -109,6 +115,11 @@ export function localPolicyAuthorizer(db: Db, options: { now?: () => Date } = {}
       // The resource names the scope acted on; it must be one the key holds.
       const scope = request.resource.attributes?.["scope"];
       if (scope !== undefined && !scope.split(",").every((s) => grant.scopes.includes(s))) return decide(false, "scope_not_granted");
+      // A publishing decision is about one publisher: the key must have been issued for it.
+      if (request.capability === "search.publish") {
+        const publisher = request.resource.attributes?.["publisher"];
+        if (!grant.publisherId || publisher !== grant.publisherId) return decide(false, "publisher_mismatch");
+      }
       return decide(true, "grant");
     },
   };
@@ -121,6 +132,7 @@ export interface CreateKeyInput {
   scopes?: string[];
   origins?: string[];
   requestsPerMinute?: number;
+  publisherId?: string;
 }
 
 export interface KeyView extends Grant {
@@ -150,7 +162,7 @@ export class KeyManager {
     return p;
   }
 
-  #validate(input: CreateKeyInput): Required<CreateKeyInput> {
+  #validate(input: CreateKeyInput): Required<Omit<CreateKeyInput, "publisherId">> & { publisherId?: string } {
     const name = String(input.name ?? "").trim();
     if (!name || name.length > 100) throw new AuthorityError("INVALID_ARGUMENT", "name is required (at most 100 characters)");
     const owner = String(input.owner ?? "").trim();
@@ -178,16 +190,22 @@ export class KeyManager {
     if (origins.length && permissions.some((p) => !BROWSER_KEY_PERMISSIONS.includes(p))) {
       throw new AuthorityError("INVALID_ARGUMENT", "a key usable from browsers (with origins) may only have search.read and search.web");
     }
+    if (permissions.includes("search.publish") && !input.publisherId) throw new AuthorityError("INVALID_ARGUMENT", "search.publish is granted only on a publisher key (give publisherId)");
+    if (input.publisherId !== undefined) {
+      if (typeof input.publisherId !== "string" || !/^pub_[A-Za-z0-9_-]{1,80}$/.test(input.publisherId)) throw new AuthorityError("INVALID_ARGUMENT", "invalid publisherId");
+      if (permissions.some((p) => !PUBLISHER_KEY_PERMISSIONS.includes(p))) throw new AuthorityError("INVALID_ARGUMENT", "a publisher key may only have search.read and search.publish");
+      if (origins.length) throw new AuthorityError("INVALID_ARGUMENT", "a publisher key cannot be used from a browser");
+    }
     const rate = input.requestsPerMinute ?? this.#defaultRate;
     if (!Number.isInteger(rate) || rate < 1 || rate > 100_000) throw new AuthorityError("INVALID_ARGUMENT", "requestsPerMinute must be an integer from 1 to 100000");
-    return { name, owner, permissions, scopes, origins, requestsPerMinute: rate };
+    return { name, owner, permissions, scopes, origins, requestsPerMinute: rate, ...(input.publisherId ? { publisherId: input.publisherId } : {}) };
   }
 
   /** Create a key. The secret is returned once and never stored. */
   async create(input: CreateKeyInput): Promise<{ secret: string; grant: Grant }> {
     const v = this.#validate(input);
     const key = await this.#services.apiKeys.createApiKey({ name: v.name }, this.operator);
-    const grant: Grant = { id: key.id, name: v.name, keyPrefix: key.prefix, owner: v.owner, tenant: this.#tenant, permissions: v.permissions, scopes: v.scopes, origins: v.origins, requestsPerMinute: v.requestsPerMinute, createdAt: this.#now().toISOString() };
+    const grant: Grant = { id: key.id, name: v.name, keyPrefix: key.prefix, owner: v.owner, tenant: this.#tenant, permissions: v.permissions, scopes: v.scopes, origins: v.origins, requestsPerMinute: v.requestsPerMinute, ...(v.publisherId ? { publisherId: v.publisherId } : {}), createdAt: this.#now().toISOString() };
     await this.#db.collection(GRANTS).insert(grant as never, key.id, { requireAbsent: true });
     return { secret: key.secret, grant };
   }

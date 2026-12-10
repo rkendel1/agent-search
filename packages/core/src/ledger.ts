@@ -20,6 +20,7 @@ import {
   type PublisherInput,
   type PublisherRecord,
   type RegistrationRecord,
+  type RegistrationEvent,
   type RelationshipKind,
   type RelationshipRecord,
   type ResourceRecord,
@@ -64,6 +65,7 @@ const C = {
   publishers: "publishers",
   candidates: "duplicate_candidates",
   registrations: "registrations",
+  registrationEvents: "registration_events",
 } as const;
 
 /** Hard cap on records read for one resource view. Exceeding it is an error, never a silent truncation. */
@@ -205,6 +207,7 @@ export class ResourceLedger {
       [C.relationships, "to"],
       [C.verifications, "resourceId"],
       [C.events, "resourceId"],
+      [C.registrationEvents, "resourceId"],
     ];
     for (const [collection, field] of declare) {
       const c = (this.db as unknown as { collection(name: string): { createIndex?(config: { name: string; type: "hash"; field: string }): void; listIndexes?(): { name: string }[] } }).collection(collection);
@@ -289,6 +292,8 @@ export class ResourceLedger {
 
   async createPublisher(input: PublisherInput): Promise<PublisherRecord> {
     if (!input.name?.trim()) throw new LedgerError("INVALID_INPUT", "publisher name is required");
+    if (input.kind !== undefined && input.kind !== "individual" && input.kind !== "organization") throw new LedgerError("INVALID_INPUT", "publisher kind is individual or organization");
+    if (input.kind === "organization" && !input.organizationId) throw new LedgerError("INVALID_INPUT", "an organization publisher needs an organizationId");
     const record: PublisherRecord = {
       ...input,
       id: newId("pub", this.#now()),
@@ -341,13 +346,18 @@ export class ResourceLedger {
       throw new LedgerError("INVALID_INPUT", "an observation needs at least one strong identifier");
     }
     const sourceKey = sourceKeyOf(input.source);
+    // An idempotency key is scoped: the same key in another visibility scope is a different
+    // observation, never a replay of (and never a way to learn) one recorded elsewhere.
+    // Public ids keep their original form.
+    const obsScopeKey = scopeKeyOf(input.visibility);
     const observationId = input.idempotencyKey
-      ? `obs_${digest([sourceKey, input.idempotencyKey])}`
+      ? `obs_${digest(obsScopeKey === "public" ? [sourceKey, input.idempotencyKey] : [sourceKey, obsScopeKey, input.idempotencyKey])}`
       : newId("obs", this.#now());
 
     for (let attempt = 1; ; attempt++) {
       if (input.idempotencyKey) {
         const prior = strip(await this.#get<ObservationRecord>(C.observations, observationId));
+        if (prior && prior.scopeKey !== obsScopeKey) throw new LedgerError("CONFLICT", "idempotency key already used in another scope");
         if (prior) return this.#replay(prior);
       }
       try {
@@ -531,7 +541,9 @@ export class ResourceLedger {
         writes.push((tx) => tx.require({ collection: C.registrations, id: resourceId, ifVersion: existing.__version } as never));
       } else {
         const reg: RegistrationRecord = { id: resourceId, resourceId, publisherId: options.registrant, scopeKey, registeredAt: now, observationId };
+        const ev: RegistrationEvent = { id: `reg_${digest([resourceId, observationId])}`, resourceId, action: "registered", publisherId: options.registrant, actor: `publisher:${options.registrant}`, at: now, scopeKey };
         writes.push((tx) => tx.collection(C.registrations).set(resourceId, reg, { requireAbsent: true } as never));
+        writes.push((tx) => tx.collection(C.registrationEvents).set(ev.id, ev, { requireAbsent: true } as never));
         result.registered = true;
       }
     }
@@ -959,6 +971,59 @@ export class ResourceLedger {
       evidence,
       asOf,
     };
+  }
+
+  /**
+   * Register an existing resource (for example one Search observed at a URL the publisher
+   * published) to a publisher. Idempotent for the same publisher; FORBIDDEN when another
+   * publisher holds it (only `transferRegistration` changes the holder).
+   */
+  async register(resourceId: string, viewer: Viewer, publisherId: string, actor: string, reason?: string): Promise<{ registration: RegistrationRecord; created: boolean }> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    const existing = strip(await this.#get<RegistrationRecord>(C.registrations, resource.id));
+    if (existing) {
+      if (existing.publisherId !== publisherId) throw new LedgerError("FORBIDDEN", "this resource is registered by another publisher");
+      return { registration: existing, created: false };
+    }
+    const now = this.#now().toISOString();
+    const reg: RegistrationRecord = { id: resource.id, resourceId: resource.id, publisherId, scopeKey: resource.scopeKey, registeredAt: now, observationId: "" };
+    const ev: RegistrationEvent = { id: newId("rge", this.#now()), resourceId: resource.id, action: "registered", publisherId, actor, at: now, scopeKey: resource.scopeKey, ...(reason ? { reason } : {}) };
+    try {
+      await this.db.transaction(async (tx) => {
+        tx.collection(C.registrations).set(resource.id, reg, { requireAbsent: true } as never);
+        tx.collection(C.registrationEvents).set(ev.id, ev, { requireAbsent: true } as never);
+      });
+    } catch (error) {
+      if (!isPrecondition(error)) throw error;
+      return this.register(resourceId, viewer, publisherId, actor, reason);
+    }
+    return { registration: reg, created: true };
+  }
+
+  /**
+   * Move a registration from one publisher to another. The caller decides that the move is
+   * authorized (offer, acceptance and the recipient's ownership proof, or an operator).
+   * Conditional on the current holder, so two transfers cannot both succeed.
+   */
+  async transferRegistration(resourceId: string, viewer: Viewer, fromPublisherId: string, toPublisherId: string, actor: string, reason?: string): Promise<RegistrationRecord> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    const existing = await this.#get<RegistrationRecord>(C.registrations, resource.id);
+    if (!existing || existing.publisherId !== fromPublisherId) throw new LedgerError("CONFLICT", "the resource is not registered to the transferring publisher");
+    const now = this.#now().toISOString();
+    const next: RegistrationRecord = { ...strip(existing)!, publisherId: toPublisherId, registeredAt: now };
+    const ev: RegistrationEvent = { id: newId("rge", this.#now()), resourceId: resource.id, action: "transferred", publisherId: toPublisherId, fromPublisherId, actor, at: now, scopeKey: resource.scopeKey, ...(reason ? { reason } : {}) };
+    await this.db.transaction(async (tx) => {
+      tx.collection(C.registrations).set(resource.id, next, { ifVersion: existing.__version } as never);
+      tx.collection(C.registrationEvents).set(ev.id, ev, { requireAbsent: true } as never);
+    });
+    return next;
+  }
+
+  /** Every registration change of a resource, oldest first. */
+  async registrationHistory(resourceId: string, viewer: Viewer): Promise<RegistrationEvent[]> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    const events = await this.#queryAll<RegistrationEvent>(C.registrationEvents, [{ field: "resourceId", eq: resource.id }, { field: "scopeKey", eq: resource.scopeKey }]);
+    return events.map((e) => strip(e)!).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   }
 
   /** The publisher registration of a resource (following merges), or null. */

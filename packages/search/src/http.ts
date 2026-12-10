@@ -67,6 +67,26 @@ export const ROUTES: Route[] = [
   { method: "POST", pattern: /^\/v1\/browse$/, capability: "search.browse", input: (_m, _u, b) => b ?? {} },
   { method: "GET", pattern: /^\/v1\/status$/, capability: "search.status", input: () => ({}) },
   { method: "POST", pattern: /^\/v1\/admin\/rebuild$/, capability: "search.rebuild", input: () => ({}) },
+  // Publishing: a publisher key manages its own publisher's publications.
+  { method: "GET", pattern: /^\/v1\/publisher$/, capability: "search.publisher.get", input: () => ({}) },
+  { method: "POST", pattern: /^\/v1\/publisher\/keys$/, capability: "search.publisher.keys.create", input: (_m, _u, b) => b ?? {} },
+  { method: "POST", pattern: /^\/v1\/publisher\/keys\/([^/]+)\/rotate$/, capability: "search.publisher.keys.rotate", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  { method: "POST", pattern: /^\/v1\/publisher\/keys\/([^/]+)\/revoke$/, capability: "search.publisher.keys.revoke", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  { method: "POST", pattern: /^\/v1\/publications$/, capability: "search.publication.create", input: (_m, _u, b) => b ?? {} },
+  { method: "GET", pattern: /^\/v1\/publications$/, capability: "search.publication.list", input: () => ({}) },
+  { method: "GET", pattern: /^\/v1\/publications\/([^/]+)$/, capability: "search.publication.get", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  { method: "GET", pattern: /^\/v1\/publications\/([^/]+)\/preview$/, capability: "search.publication.preview", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  { method: "GET", pattern: /^\/v1\/publications\/([^/]+)\/history$/, capability: "search.publication.history", input: (m) => ({ id: decodeURIComponent(m[1]!) }) },
+  { method: "POST", pattern: /^\/v1\/publications\/([^/]+)\/document$/, capability: "search.publication.document", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
+  { method: "POST", pattern: /^\/v1\/publications\/([^/]+)\/challenges$/, capability: "search.publication.challenge", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
+  { method: "POST", pattern: /^\/v1\/publications\/([^/]+)\/challenges\/([^/]+)\/verify$/, capability: "search.publication.verify", input: (m) => ({ id: decodeURIComponent(m[1]!), challengeId: decodeURIComponent(m[2]!) }) },
+  ...(["publish", "refresh", "retire", "reactivate", "visibility", "transfer", "accept"] as const).map(
+    (action): Route => ({ method: "POST", pattern: new RegExp(`^/v1/publications/([^/]+)/${action}$`), capability: `search.publication.${action}`, input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) }),
+  ),
+  // Operator.
+  { method: "POST", pattern: /^\/v1\/admin\/publishers$/, capability: "search.admin.publishers.create", input: (_m, _u, b) => b ?? {} },
+  { method: "GET", pattern: /^\/v1\/admin\/publications$/, capability: "search.admin.publishers.list", input: () => ({}) },
+  { method: "POST", pattern: /^\/v1\/admin\/publications\/([^/]+)$/, capability: "search.admin.publication", input: (m, _u, b) => ({ ...(b as object), id: decodeURIComponent(m[1]!) }) },
 ];
 
 const STATUS: Record<string, number> = {
@@ -126,6 +146,8 @@ export async function startHttp(rt: SearchRuntime, options: { port?: number; hos
     config: rt.config,
     api: rt.api,
     discovery: rt.discovery,
+    ledger: rt.ledger,
+    publications: rt.publications,
     keys: rt.keys,
     services: rt.services,
     browser: rt.browser,
@@ -192,6 +214,17 @@ export async function startHttp(rt: SearchRuntime, options: { port?: number; hos
         res.end(uiFile("index.html"));
         return;
       }
+      if (req.method === "GET" && (url.pathname === "/ui/publisher" || url.pathname === "/ui/publisher.js")) {
+        const page = url.pathname === "/ui/publisher";
+        res.writeHead(200, {
+          "content-type": page ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+          "x-content-type-options": "nosniff",
+          ...(page ? { "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'none'", "referrer-policy": "no-referrer" } : {}),
+        });
+        res.end(uiFile(page ? "publisher.html" : "publisher.js"));
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/ui/demo.js") {
         res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" });
         res.end(uiFile("demo.js"));
@@ -214,7 +247,9 @@ export async function startHttp(rt: SearchRuntime, options: { port?: number; hos
       }
       let body: unknown;
       if (req.method === "POST") {
-        const raw = await readBody(req, rt.config.limits.maxBodyBytes);
+        // Submitted native documents may be up to 1 MiB (plus JSON encoding); everything else keeps the general limit.
+        const limit = /^search\.publication\.(create|document)$/.test(route.capability) ? Math.max(rt.config.limits.maxBodyBytes, 1_200_000) : rt.config.limits.maxBodyBytes;
+        const raw = await readBody(req, limit);
         if (raw.trim()) {
           try {
             body = JSON.parse(raw);

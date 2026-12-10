@@ -266,7 +266,10 @@ test("12: AppPort discovery describes exactly the capabilities this instance ser
   const pub = await call("GET", "/appport/public");
   assert.equal(pub.json.application.id, "dev.appport.search");
   const names = pub.json.capabilities.map((c: any) => c.name).sort();
-  assert.deepEqual(names, ["search.browse", "search.capability", "search.discover", "search.get", "search.ingest", "search.ingestion.status", "search.query", "search.rebuild", "search.related", "search.retrieve", "search.status"]);
+  const publishing = ["accept", "challenge", "create", "document", "get", "history", "list", "preview", "publish", "reactivate", "refresh", "retire", "transfer", "verify", "visibility"].map((a) => `search.publication.${a}`);
+  const publisher = ["search.publisher.get", "search.publisher.keys.create", "search.publisher.keys.revoke", "search.publisher.keys.rotate"];
+  const admin = ["search.admin.publication", "search.admin.publishers.create", "search.admin.publishers.list"];
+  assert.deepEqual(names, [...admin, "search.browse", "search.capability", "search.discover", "search.get", "search.ingest", "search.ingestion.status", ...publishing, ...publisher, "search.query", "search.rebuild", "search.related", "search.retrieve", "search.status"].sort());
   const manifest = await call("GET", "/appport/manifest", keys.reader!.secret);
   const auth = Object.fromEntries(manifest.json.capabilities.filter((c: any) => c.name.startsWith("search.")).map((c: any) => [c.name, c.authorization]));
   assert.deepEqual(auth["search.query"], ["search.read"]);
@@ -274,6 +277,8 @@ test("12: AppPort discovery describes exactly the capabilities this instance ser
   assert.deepEqual(auth["search.rebuild"], ["search.admin"]);
   assert.deepEqual(auth["search.retrieve"], ["search.browse"]);
   assert.deepEqual(auth["search.capability"], ["search.read"]);
+  assert.deepEqual(auth["search.publication.publish"], ["search.publish"]);
+  assert.deepEqual(auth["search.admin.publishers.create"], ["search.admin"]);
   // The AppPort binding and REST give the same answer under the same key.
   const viaAppPort = await call("POST", "/appport", keys.reader!.secret, { protocol: "appport/1", type: "request", requestId: "t1", capability: { name: "search.query", version: 1 }, input: { q: "hurricane" } });
   const viaRest = await search(keys.reader!.secret, { q: "hurricane" });

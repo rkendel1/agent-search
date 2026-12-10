@@ -5,7 +5,7 @@ import { createServices } from "@appport/services";
 import { BrowserRuntime } from "@appport/search-browser";
 import { ResourceLedger } from "@appport/search-core";
 import { IndexProjector, IndexReader, SearchApi, readState } from "@appport/search-index";
-import { DiscoveryService } from "@appport/search-ingest";
+import { DiscoveryService, PublicationService, PublishingService } from "@appport/search-ingest";
 import { DestinationPolicy, Retriever, WebNetworkAdapter } from "@appport/search-retrieval";
 import { BRAVE_TERMS_VERSION, ProviderGateway, boundedHttp, braveProvider, type ProviderHttp, type WebSearchProvider } from "@appport/search-web";
 import { KeyManager, OPERATOR_ID, APPLICATION_ID, localPolicyAuthorizer, searchExtension } from "./authority.js";
@@ -38,6 +38,8 @@ export interface RuntimeOptions {
   webProvider?: WebSearchProvider;
   /** Transport for the web provider (tests allow a loopback endpoint). */
   webHttp?: ProviderHttp;
+  /** Publication limits (tests shorten intervals). */
+  publicationLimits?: ConstructorParameters<typeof PublicationService>[0]["limits"];
 }
 
 /** Why web search is or is not available, without revealing any credential. */
@@ -81,6 +83,8 @@ export class SearchRuntime {
   readonly keys: KeyManager;
   readonly retriever: Retriever;
   readonly discovery: DiscoveryService;
+  readonly publishing: PublishingService;
+  readonly publications: PublicationService;
   readonly projector: IndexProjector;
   readonly reader: IndexReader;
   readonly api: SearchApi;
@@ -119,9 +123,22 @@ export class SearchRuntime {
     this.retriever = options.retriever ?? new Retriever([new WebNetworkAdapter(config.devLoopbackPorts.length ? { policy: new DestinationPolicy({ ports: [80, 443, ...config.devLoopbackPorts], allowCidrs: ["127.0.0.1/32", "::1/128"] }) } : {})]);
     if (config.devLoopbackPorts.length) this.log("retrieval.dev-loopback", { ports: config.devLoopbackPorts, warning: "loopback destinations are reachable; local development only" });
     this.discovery = new DiscoveryService({ ledger: this.ledger, retriever: this.retriever, services: this.services as never, operator: { principalId: OPERATOR_ID, principalType: "operator" }, ...(options.now ? { now: options.now } : {}) });
-    this.projector = new IndexProjector({ ledger: this.ledger, owner: `projector-${this.instanceId}`, log: this.log });
-    this.reader = new IndexReader(this.ledger);
-    this.api = new SearchApi({ ledger: this.ledger, reader: this.reader, projector: this.projector });
+    this.publishing = new PublishingService({ ledger: this.ledger, services: this.services as never, retriever: this.retriever, ...(options.now ? { now: options.now } : {}) });
+    const loopbackOrigins = new Set(config.devLoopbackPorts.flatMap((p) => [`http://127.0.0.1:${p}`, `http://localhost:${p}`, `http://[::1]:${p}`]));
+    this.publications = new PublicationService({
+      ledger: this.ledger,
+      publishing: this.publishing,
+      discovery: this.discovery,
+      retriever: this.retriever,
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.publicationLimits ? { limits: options.publicationLimits } : {}),
+      ...(config.dnsServers.length ? { dnsServers: config.dnsServers } : {}),
+      // Plain-http ownership files only for the development loopback ports; everywhere else https.
+      insecureOriginAllowed: (origin) => loopbackOrigins.has(origin),
+    });
+    this.projector = new IndexProjector({ ledger: this.ledger, owner: `projector-${this.instanceId}`, log: this.log, ...(options.now ? { now: options.now } : {}) });
+    this.reader = new IndexReader(this.ledger, options.now ? { now: options.now } : {});
+    this.api = new SearchApi({ ledger: this.ledger, reader: this.reader, projector: this.projector, ...(options.now ? { now: options.now } : {}) });
     this.usage = new UsageRecorder(this.db as never, options.now);
     this.providers = new Map((options.providers ?? [mcpRegistryProvider()]).map((p) => [p.id, p]));
     this.browser = config.browser.enabled
@@ -259,6 +276,12 @@ export class SearchWorker {
         this.#inflight.add(p);
       }
       if (!due.length && (await rt.discovery.completeIfSettled(run.id))) rt.log("discovery.run.completed", { run: run.id });
+    }
+    try {
+      const p = await rt.publications.tick();
+      if (p.settled || p.started || p.revalidated) rt.log("publications.tick", p);
+    } catch (e) {
+      rt.log("publications.tick-error", { message: (e as Error).message.slice(0, 300) });
     }
     try {
       await rt.projector.tick();

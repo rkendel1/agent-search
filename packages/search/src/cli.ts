@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { AuthorityError, PERMISSIONS, type Permission } from "./authority.js";
+import { AuthorityError, OPERATOR_ID, PERMISSIONS, type Permission } from "./authority.js";
 import { ConfigError, ENV, baseUrl, configPath, initDataDir, loadConfig, type SearchConfig } from "./config.js";
 import { startHttp } from "./http.js";
+import { createPublisher } from "./app.js";
+import { publishCommand } from "./publish-cli.js";
 import { SearchRuntime, SearchWorker } from "./runtime.js";
 import { mcpRegistryProvider } from "./providers.js";
 import { summarizeRun, type Seed } from "@appport/search-ingest";
@@ -28,6 +30,22 @@ Keys (the secret is printed once and never stored)
   key list [--json]
   key revoke <id>
   key rotate <id> [--json]
+
+Publishers (operator, on this data directory)
+  publisher create --name <name> [--kind individual|organization] [--org <id>] [--scope public|org:<id>] [--contact <c>] [--json]
+                            a publisher identity and its key (search.read + search.publish), secret shown once
+  publisher list [--json]   publishers and their publications
+  publication suspend|unsuspend|revoke-ownership <publication-id> --reason <text>
+
+Publish (as a publisher, against a running service: ${ENV.apiKey} = a publisher key)
+  publish <url> [--protocol appport|a2a|mcp|openapi|web] [--document <file>] [--tools <file>]
+                [--scope <s>] [--method http|dns] [--wait <seconds>] [--url <base>]
+                            draft -> preview -> ownership challenge -> verify -> publish. Idempotent:
+                            run it again after placing the challenge file or DNS record.
+  publish status [<publication-id>] [--json]
+  publish update <publication-id> --document <file> | --tools <file>
+  publish refresh|retire|reactivate|history <publication-id> [--reason <text>]
+  publish keys | publish keys rotate|revoke <key-id>
 
 Run
   start [--no-worker] [--port <n>] [--host <addr>]   HTTP API (+ worker unless --no-worker)
@@ -79,6 +97,15 @@ function parse(argv: string[]) {
       rpm: { type: "string" },
       registry: { type: "string" },
       wait: { type: "string" },
+      kind: { type: "string" },
+      org: { type: "string" },
+      contact: { type: "string" },
+      reason: { type: "string" },
+      protocol: { type: "string" },
+      document: { type: "string" },
+      tools: { type: "string" },
+      method: { type: "string" },
+      url: { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -183,6 +210,8 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
+  if (command === "publish") return publishCommand(positionals.slice(1), values, { out, err, dataDir });
+
   const config = loadConfig(process.env, dataDir ? { dataDir } : {});
   if (!config.verifierKey) {
     err(`${config.dataDir} is not initialized (no ${configPath(config.dataDir)} / secrets). Run: appport-search init${dataDir ? ` --data-dir ${dataDir}` : ""}`);
@@ -230,6 +259,58 @@ export async function main(argv: string[]): Promise<number> {
       }
       err("usage: appport-search key create|list|revoke <id>|rotate <id>");
       return 1;
+    });
+  }
+
+  if (command === "publisher") {
+    return withRuntime(config, async (rt) => {
+      if (sub === "create") {
+        if (!values.name) {
+          err("usage: appport-search publisher create --name <name> [--kind individual|organization] [--org <id>] [--scope public|org:<id>]");
+          return 1;
+        }
+        const kind = (values.kind ?? (values.org ? "organization" : "individual")) as "individual" | "organization";
+        const r = await createPublisher(rt, { name: values.name, kind, ...(values.org ? { organizationId: values.org } : {}), ...(values.scope?.[0] ? { visibility: values.scope[0] } : {}), ...(values.contact ? { contact: values.contact } : {}) });
+        if (values.json) out(JSON.stringify({ publisher: r.publisher, scopes: r.scopes, keyId: r.key.id, secret: r.secret, env: `${ENV.apiKey}=${r.secret}` }));
+        else {
+          out(`Created ${kind} publisher "${r.publisher.name}" (${r.publisher.id}); it may publish into: ${r.scopes.join(", ")}`);
+          out(`Its key ${r.key.id} (search.read, search.publish) acts only for this publisher. The secret is shown once:`);
+          out();
+          out(`${ENV.apiKey}=${r.secret}`);
+          out();
+          out(`Give it to the publisher. They publish with: appport-search publish <url> --url ${baseUrl(config)}`);
+          out("A key is not proof of ownership: every publication still proves control of its origin (HTTPS file or DNS TXT record).");
+        }
+        return 0;
+      }
+      if (sub === "list") {
+        const page = await rt.db.query({ collection: "publishers", limit: 500 } as never);
+        const publishers = (page.records as unknown as { id: string; name: string; kind?: string; organizationId?: string; status: string; createdAt: string }[]).map(({ id, name, kind, organizationId, status, createdAt }) => ({ id, name, kind: kind ?? "individual", ...(organizationId ? { organizationId } : {}), status, createdAt }));
+        const pubs = await rt.publications.listAll();
+        if (values.json) out(JSON.stringify({ publishers, publications: pubs }));
+        else if (!publishers.length) out("No publishers. Create one: appport-search publisher create --name <name>");
+        else
+          for (const p of publishers) {
+            out(`${p.id}  ${p.kind.padEnd(12)}  ${p.status}  ${p.name}${p.organizationId ? `  org=${p.organizationId}` : ""}`);
+            for (const x of pubs.filter((x) => x.publisherId === p.id)) out(`    ${x.id}  ${x.state.padEnd(20)} ${x.protocol.padEnd(7)} ${x.canonicalUrl}  ownership=${x.ownership.status}`);
+          }
+        return 0;
+      }
+      err("usage: appport-search publisher create|list");
+      return 1;
+    });
+  }
+
+  if (command === "publication") {
+    if (!arg || !values.reason || !["suspend", "unsuspend", "revoke-ownership"].includes(sub ?? "")) {
+      err("usage: appport-search publication suspend|unsuspend|revoke-ownership <publication-id> --reason <text>");
+      return 1;
+    }
+    return withRuntime(config, async (rt) => {
+      const actor = { kind: "operator" as const, id: OPERATOR_ID };
+      const v = sub === "suspend" ? await rt.publications.suspend(actor, arg, values.reason!) : sub === "unsuspend" ? await rt.publications.unsuspend(actor, arg, values.reason!) : await rt.publications.revokeOwnership(actor, arg, values.reason!);
+      out(values.json ? JSON.stringify(v) : `${v.id}: ${v.state}, ownership ${v.ownership.status}`);
+      return 0;
     });
   }
 
@@ -335,7 +416,7 @@ if (isMain) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (e) => {
-      if (e instanceof ConfigError || e instanceof AuthorityError || (e as { code?: string }).code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" || (e as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
+      if (e instanceof ConfigError || e instanceof AuthorityError || (e as Error).name === "PublishingError" || (e as { code?: string }).code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" || (e as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
         err(`error: ${(e as Error).message}`);
         process.exit(1);
       }

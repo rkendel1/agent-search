@@ -31,6 +31,8 @@ export interface SearchConfig {
    * Environment only, so it is never left on by a copied config file.
    */
   devLoopbackPorts: number[];
+  /** DNS servers for ownership TXT challenges ("ip" or "ip:port"). Empty: the system resolver. */
+  dnsServers: string[];
   limits: {
     /** Default per-key request rate, per minute. */
     requestsPerMinute: number;
@@ -84,6 +86,7 @@ export const ENV = {
   workerConcurrency: "APPPORT_SEARCH_WORKER_CONCURRENCY",
   log: "APPPORT_SEARCH_LOG",
   devLoopbackPorts: "APPPORT_SEARCH_DEV_LOOPBACK_PORTS",
+  dnsServers: "APPPORT_SEARCH_DNS_SERVERS",
   webProvider: "APPPORT_SEARCH_WEB_PROVIDER",
   webTermsAck: "APPPORT_SEARCH_WEB_TERMS_ACK",
   braveApiKey: "APPPORT_SEARCH_BRAVE_API_KEY",
@@ -103,6 +106,7 @@ const DEFAULTS: Omit<SearchConfig, "dataDir"> = {
   browser: { enabled: false, interaction: false, concurrency: 2 },
   worker: { concurrency: 4, pollMs: 500 },
   devLoopbackPorts: [],
+  dnsServers: [],
   limits: { requestsPerMinute: 120, ingestRunsPerHour: 20, ingestMaxRequests: 50, browsePerHour: 30, webQueriesPerHour: 100, retrievePerHour: 60, maxBodyBytes: 64 * 1024 },
   log: "info",
   web: { timeoutMs: 8000, ratePerSecond: 1, concurrency: 4 },
@@ -179,6 +183,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: { da
       pollMs: file.worker?.pollMs ?? DEFAULTS.worker.pollMs,
     },
     devLoopbackPorts: loopbackPorts(env[ENV.devLoopbackPorts]),
+    dnsServers: (env[ENV.dnsServers] ?? "").split(",").map((x) => x.trim()).filter(Boolean),
     limits: { ...DEFAULTS.limits, ...file.limits },
     log,
     web: webConfig(env, file),

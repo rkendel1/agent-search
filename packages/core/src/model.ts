@@ -215,6 +215,19 @@ export interface RegistrationRecord {
   observationId: string;
 }
 
+/** One change of a resource's registration. Append-only: a transfer never erases who held it before. */
+export interface RegistrationEvent {
+  id: string;
+  resourceId: string;
+  action: "registered" | "transferred";
+  publisherId: string;
+  fromPublisherId?: string;
+  actor: string;
+  reason?: string;
+  at: string;
+  scopeKey: string;
+}
+
 export type ObservationOutcome = "created" | "attached" | "conflict";
 
 export interface ObservationRecord {
@@ -313,7 +326,12 @@ export interface LifecycleEvent {
 
 export interface PublisherInput {
   name: string;
+  /** Where the publisher's identity (name, kind) is visible. */
   visibility: Visibility;
+  /** An individual developer or an organization. Default individual. */
+  kind?: "individual" | "organization";
+  /** For an organization: its id, so it may also publish into `org:<organizationId>`. */
+  organizationId?: string;
   contact?: string;
   /** The account that authenticates as this publisher (e.g. an AppPort Services tenant id). */
   accountRef?: string;

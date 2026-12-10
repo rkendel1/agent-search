@@ -143,6 +143,13 @@
     var panel = el("div", "aps-panel");
     var s1 = step(1, "Discover", true);
     s1.appendChild(el("div", null, "Found by Search in " + (c.providers.length ? c.providers.map(function (p) { return p.title + " (" + p.type + ")"; }).join(", ") : "no visible provider") + ". Discovery does not establish trust."));
+    c.providers.forEach(function (p) {
+      if (!p.publisher) return;
+      var pb = p.publisher, o = pb.ownership;
+      var who = pb.registered ? "Registered by publisher " + ((pb.identity && pb.identity.name) || (pb.identity && pb.identity.id) || "unknown") + " (a claim)" : "Not registered by a publisher";
+      var own = o.state === "not-checked" ? "ownership not checked" : "ownership check " + o.state + (o.method ? " (" + o.method + ", " + o.checkedAt + ")" : "");
+      s1.appendChild(el("div", "aps-publisher", p.title + ": " + who + "; " + own + ". " + pb.note));
+    });
     s1.appendChild(el("div", "aps-native", nativeLine(c.native)));
     panel.appendChild(s1);
 

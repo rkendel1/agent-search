@@ -119,6 +119,11 @@ Search never invokes a discovered capability and never grants authority. A Searc
 | `rebuild` | Rebuild the index from the ledger, or ask a running worker to. |
 | `status [--json]` | Index generation and rebuild state, workers, keys, running runs, browser. |
 | `snippet` | Print the UI embed snippet. |
+| `publisher create --name n [--kind individual\|organization] [--org id] [--json]` | Create a publisher identity and its key (`search.read` + `search.publish`, for that publisher only). |
+| `publisher list [--json]` | Publishers and their publications. |
+| `publication suspend\|unsuspend\|revoke-ownership <id> --reason r` | Operator actions on a publication, audited. |
+| `publish <url> [--protocol p] [--document f] [--method http\|dns]` | As a publisher, against a running service: draft, preview, ownership challenge, verify, publish. Idempotent. See the [publishing guide](../../docs/guides/publishing.md). |
+| `publish status\|update\|refresh\|retire\|reactivate\|history\|keys …` | Manage publications and the publisher's keys. |
 
 Global: `--data-dir <dir>` (or `APPPORT_SEARCH_DATA_DIR`). An uninitialized data dir exits with status 2 and prints the `init` command to run.
 
@@ -187,4 +192,5 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
 - [Browser security model](../../docs/guides/browser-security.md).
 - [AppPort integration guide](../../docs/guides/appport-integration.md).
 - [From a search to an AppPort call](../../docs/guides/appport-adoption.md): the adoption guide.
+- [Publishing](../../docs/guides/publishing.md), its [CLI and REST reference](../../docs/guides/publishing-reference.md) and the [ownership, security and trust model](../../docs/guides/publishing-trust.md). Publisher dashboard: `/ui/publisher`.
 - ADRs: [providers](../../docs/adr/0001-provider-selection.md), [storage](../../docs/adr/0002-storage.md), [browser runtime](../../docs/adr/0003-browser-runtime.md), [authorization](../../docs/adr/0004-authorization.md), [web search provider](../../docs/adr/0005-web-search-provider.md), [capability discovery and AppPort adoption](../../docs/adr/0006-capability-discovery-and-appport-adoption.md).

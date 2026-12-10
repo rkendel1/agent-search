@@ -168,6 +168,20 @@ test("idempotency key: a replay writes nothing and returns the original result",
   assert.equal((await ledger.history(first.resourceId!, PUBLIC)).observations.length, 1);
 });
 
+test("idempotency keys are scoped: the same key in another scope is a new observation, not a replay of the other scope's", async () => {
+  const ledger = memoryLedger();
+  const pub = await ledger.observe(agentObservation({ idempotencyKey: "submit-1" }));
+  const org = await ledger.observe(agentObservation({ idempotencyKey: "submit-1", visibility: { scope: "organization", organizationId: "acme" } }));
+  assert.notEqual(org.replayed, true);
+  assert.notEqual(org.observationId, pub.observationId);
+  assert.notEqual(org.resourceId, pub.resourceId);
+  // The org resource is visible to the org only; the public one is unchanged.
+  await assert.rejects(ledger.describe(org.resourceId!, PUBLIC), (e: LedgerError) => e.code === "NOT_FOUND");
+  assert.equal((await ledger.history(pub.resourceId!, PUBLIC)).observations.length, 1);
+  // Replays within a scope still replay.
+  assert.equal((await ledger.observe(agentObservation({ idempotencyKey: "submit-1", visibility: { scope: "organization", organizationId: "acme" } }))).replayed, true);
+});
+
 test("invalid observations are refused before anything is written", async () => {
   const ledger = memoryLedger();
   await assert.rejects(
