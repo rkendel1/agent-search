@@ -6,7 +6,7 @@ It runs on its own. It does not need FeltKit, EVE or other Boundry services, and
 
 **It is not a live web search.** Results come only from resources recorded in this instance's ledger by its configured sources: origins you ingest, the MCP Registry, and pages rendered on request. Every response carries a coverage note that says so.
 
-Status: unpublished (`private: true`). The steps below install it from a workspace checkout or from `npm pack` tarballs. Node 24 or later is required (`@feltdb/core` requires it).
+Status: 0.1.0 release candidate, not yet published to npm. Until it is, install from a source checkout (`npm ci && npm run build`) or from `npm pack` tarballs. Node 24 or later is required (`@feltdb/core` requires it). See the [release notes](../../docs/release-notes/0.1.0.md) for what is tested and the known limitations.
 
 ## Quick start
 
