@@ -28,7 +28,7 @@ development branch of this repository.
 | Rotation during a sync (found by the benchmark, fixed) | implemented, tested |
 | Signature evidence in the existing verification ledger (`provenance`, unlabelled, no ranking); read-time classification in search | implemented, tested |
 | One publication identity boundary in the ledger (origin proofs) for REST, AppPort, CLI, library, crawl, federation | implemented, tested (equivalence test) |
-| CLI, REST, AppPort, `/ui/federation`, search result signature state | implemented; CLI and REST tested; UI pages syntax-checked and reuse the tested Slice 9 page plumbing, **no new browser test** |
+| CLI, REST, AppPort, `/ui/federation`, search result signature state | implemented; CLI and REST tested; UI checked once in a real browser against two installations (scratch script, no automated UI test) |
 | Two installations end to end (A a separate process; in-path relay that alters and impersonates; rotation; compromise; re-add) | implemented, tested |
 | Multi-hop provenance, key transparency, hardware key storage | not built (Slice 11 / non-goals) |
 

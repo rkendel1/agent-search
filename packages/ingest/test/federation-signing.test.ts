@@ -190,6 +190,7 @@ test("an impostor answering with the pinned network id but its own key is held, 
   serve(a, [[forged]]);
   await b.fed.rejectKey(p.id, "op", "impostor").catch(() => undefined);
   await b.fed.resumeTrust(p.id, "op");
+  assert.equal((await b.fed.getPeer(p.id))!.status.detail, "trust resumed", "resuming replaces the suspended detail");
   const s2 = await b.fed.sync(p.id);
   assert.equal(s2.counts.rejected, 1);
   const rej = await importFor(b, p.id, "two");

@@ -247,8 +247,9 @@ The table in 0.3 held. Two changes:
 | Planned `conflicting-revision` rule rejected legitimate same-second changes. | low | removed before commit (0.7 correction) |
 | An in-path attacker can still make records fail (rejected, kept for review) and so delay them. | accepted | documented: it is detectable, and recovery is the peer's next change or `reset-feed`. It cannot make bad data accepted. |
 | Key file on local disk; no HSM. | accepted | documented; compromise procedure tested |
+| After resuming trust, the peer status still said trust was suspended (found in the browser check). | low (operator display only) | **fixed** in the report commit; assertion added to `federation-signing.test` |
 
-## 9. Test results (this working tree, before commit)
+## 9. Test results (working tree that became `9c452d1`)
 
 | Package | Tests | Pass | Fail | Skipped |
 |---|---|---|---|---|
@@ -256,7 +257,7 @@ The table in 0.3 held. Two changes:
 | retrieval | 13 | 13 | 0 | 0 |
 | ingest | 96 | 96 | 0 | 0 |
 | index | 20 | 20 | 0 | 0 |
-| browser | 13 | 12 | 0 | 1 (needs a system browser binary; pre-existing skip) |
+| browser | 13 | 12 | 0 | 1 (external CDP engine check; runs only with `APPPORT_SEARCH_CDP_URL`) |
 | web | 20 | 20 | 0 | 0 |
 | search | 109 | 108 | 0 | 1 (AuthBoundry conformance, opt-in) |
 | search, AuthBoundry conformance (`AUTHBOUNDRY_CHECKOUT=/home/user/authboundry`) | 10 | 10 | 0 | 0 |
@@ -268,6 +269,10 @@ The table in 0.3 held. Two changes:
   `search.admin` except `search.federation.identity` (`search.federate`).
 - New Slice 10 tests: `ingest/test/federation-signing.test.ts` 16/16,
   `search/test/federation-identity.test.ts` 9/9, `search/test/identity-boundary.test.ts` 3/3.
+- After the browser check (section 12), one fix: resuming trust now replaces the stale
+  "suspended" status detail. `ingest` federation tests 26/26 and `search` federation tests
+  21/21 were re-run after it. The full suites and the clean clone were not re-run for that
+  one-line change.
 - **Repeats:** the federation e2e and boundary files were run several times while they were
   being fixed. The final versions were run once in isolation and once in the full suite. No
   formal flake study was done. The tests poll for trust changes because the read policy is
@@ -323,7 +328,43 @@ done.
 
 ## 12. Clean clone
 
-Pending: filled in by the follow-up commit after the push.
+Fresh `git clone --branch claude/slice-10-federation-identity` at `9c452d1`, then `npm ci`
+(Node v24.22.3; 0 vulnerabilities) and `npm test` (each package builds from clean, then tests):
+
+| Package | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|
+| core | 41 | 41 | 0 | 0 |
+| retrieval | 13 | 13 | 0 | 0 |
+| ingest | 96 | 96 | 0 | 0 |
+| index | 20 | 20 | 0 | 0 |
+| browser | 13 | 12 | 0 | 1 |
+| web | 20 | 20 | 0 | 0 |
+| search | 109 | 108 | 0 | 1 |
+| **total** | **312** | **310** | **0** | **2** |
+
+Exit code 0. The two skips are the opt-in checks named in section 9.
+
+**Real-browser check of `/ui/federation`** after the clone, with Chromium, installations A and B
+as CLI processes, and B's operator using only the page:
+
+1. The page shows B's identity (seq, kid, fingerprint, custody) and the five distinctions. Page
+   HTML has no private key material.
+2. Add A without a fingerprint, then enable and sync. The sync fails with "no key is trusted
+   yet…", and the candidate row reads "NOT linked from any key you trust".
+3. Approve with a wrong fingerprint: refused ("does not match … nothing was trusted").
+4. Approve with the right fingerprint: trusted. The held import shows "Held revision is signed
+   with key …". Approve it.
+5. A rotates over REST. B's sync reports the linked rotation, and the candidate reads "linked
+   from a key you trust". Approve it: the old key shows `retired` and the new one `trusted`.
+6. Suspend trust, then resume.
+7. B's own "Rotate (planned)" moves its identity to seq 2: the old key `retired`, the new one
+   "linked from" it.
+8. In `/ui`, federated results show "Signature: valid-historical (proves the sending network,
+   not safety)".
+
+There were no page errors. Finding: after step 6 the peer status still read "trust in this peer
+is suspended by the operator" while trust was `trusted`. It was fixed in the follow-up commit,
+and a re-run showed "trust resumed".
 
 ## 13. Implemented vs designed-only
 
@@ -340,9 +381,9 @@ Pending: filled in by the follow-up commit after the push.
 - the one registration boundary in the ledger;
 - benchmarks.
 
-**Implemented, not tested in a browser:** the `/ui/federation` additions (signing identity
-panel, trust controls, the distinctions list, and signature lines in the search UI). Scripts
-pass `node --check`, and the REST endpoints they call are tested. No browser test was run.
+**Implemented, checked once in a real browser, no automated UI test:** the `/ui/federation`
+additions and the signature line in `/ui`. A scratch script (not committed, like Slice 9's) ran
+two CLI-started installations and Chromium. The script is described in section 12.
 
 **Designed or documented only:**
 
@@ -371,4 +412,13 @@ pass `node --check`, and the REST endpoints they call are tested. No browser tes
 
 ## 15. Commits and branch
 
-Pending: filled in by the follow-up commit after the push.
+Branch `claude/slice-10-federation-identity`, from `af8d68e` (Slice 9). Section 1 explains why
+a dedicated branch was used.
+
+| Commit | Content |
+|---|---|
+| `9c452d1` | Slice 10: identity, signing, trust, boundary, UX, tests, benchmarks, docs |
+| (this commit) | Report: clean clone, browser check, resume status fix, commit list |
+
+Nothing was merged, and no pull request was opened. Nothing was published to npm, deployed,
+or pushed to any other branch or repository.

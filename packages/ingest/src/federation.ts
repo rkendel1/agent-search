@@ -1324,7 +1324,7 @@ export class FederationService {
       if (t.state !== "suspended") throw new FederationError("INVALID_INPUT", `trust is ${t.state}, not suspended`);
       t.state = t.keys.some((k) => k.status === "trusted") ? "trusted" : "pending";
       t.history.push({ at, by, action: "trust.resumed" });
-      return { trust: t, changes: { dueAt: at, status: { ...p.status, state: "new" } }, action: "trust.resumed" };
+      return { trust: t, changes: { dueAt: at, status: { ...p.status, state: "new", detail: "trust resumed" } }, action: "trust.resumed" };
     }, by);
   }
 
