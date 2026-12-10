@@ -117,6 +117,23 @@ The ledger is the authoritative state. The index is a projection of the ledger a
 - **Rebuilds** build a new generation beside the active one and switch atomically. A failed or abandoned rebuild drops its own generation, and the active generation keeps serving.
 - **Shutdown**: on SIGTERM, the API stops accepting requests and in-flight tasks finish. The process exits 0, and the tests check this.
 
+## Verification and scheduling
+
+- The worker runs publication refresh and independent verification on each pass. Each uses
+  a durable earliest-due watermark (collection `scheduler_watermarks`). When nothing is due,
+  a pass reads one record. In-flight work is read through a hash index.
+- Verification checks are ordinary discovery runs (AppPort Services jobs). Per pass: at
+  most 10 checks, 1 per host, 2 per publisher. Each check makes at most 4 GET requests to
+  1 host. The interval is 24 h, a pass is valid for 7 days, and failures back off up to
+  7 days. These are `SearchRuntime` options (`verificationLimits`), not environment
+  variables.
+- Upgrading from Slice 7 needs no migration. In-flight publication records written before
+  the upgrade are read once per process. Existing publications are enrolled for
+  verification at their next refresh or publish. An operator can enrol any resource with
+  `appport-search verify <id> request`.
+- Verification sends no credentials and calls no capability. Allow outbound HTTPS to the
+  published description URLs only (the same egress as discovery).
+
 ## Upgrades
 
 1. Stop workers, then API processes. Or roll them, because both tolerate a missing peer.

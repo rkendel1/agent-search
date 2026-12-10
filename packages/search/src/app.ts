@@ -4,8 +4,8 @@ import { AppPortError, errors, type JsonValue, type Principal, type Session } fr
 import { fromJSONSchema } from "@appport/schema";
 import type { BrowserRuntime, InspectResult, PageCapture } from "@appport/search-browser";
 import { LedgerError, visibilityOfScope, type ResourceLedger } from "@appport/search-core";
-import { SearchError, type SearchApi } from "@appport/search-index";
-import { DOCUMENT_ADAPTERS, PublishingError, publishScopes, publisherSession, summarizeRun, type DiscoveryService, type PublicationService, type Seed } from "@appport/search-ingest";
+import { RANKING_BOUNDS, RANKING_SIGNALS, SearchError, viewerOf, type SearchApi } from "@appport/search-index";
+import { DOCUMENT_ADAPTERS, PublishingError, VerificationError, publishScopes, publisherSession, summarizeRun, type DiscoveryService, type PublicationService, type Seed, type VerificationService } from "@appport/search-ingest";
 import type { createServices } from "@appport/services";
 import { APPLICATION_ID, AuthorityError, OPERATOR_ID, PUBLISHER_KEY_PERMISSIONS, type Grant, type KeyManager, type Permission } from "./authority.js";
 import type { SearchConfig } from "./config.js";
@@ -61,6 +61,7 @@ export interface AppDeps {
   discovery: DiscoveryService;
   ledger: ResourceLedger;
   publications: PublicationService;
+  verification: VerificationService;
   keys: KeyManager;
   services: Services;
   browser?: BrowserRuntime | undefined;
@@ -122,6 +123,13 @@ function toAppPortError(e: unknown): AppPortError {
       case "UNAUTHENTICATED":
         return errors.unauthorized(e.message);
     }
+  }
+  if (e instanceof VerificationError) {
+    const details = e.details as JsonValue;
+    if (e.code === "NOT_FOUND") return errors.notFound(e.message);
+    if (e.code === "FORBIDDEN") return errors.forbidden(e.message);
+    if (e.code === "RATE_LIMITED") return new AppPortError("RATE_LIMITED", e.message, { details, retryable: true });
+    return errors.invalidInput(e.message, details);
   }
   if (e instanceof LedgerError) {
     if (e.code === "NOT_FOUND") return errors.notFound(e.message);
@@ -428,6 +436,97 @@ export function createSearchApplication(deps: AppDeps) {
     } as never),
   ];
 
+
+  // ------------------------------------------------------------------ verification
+  //
+  // Reads use the caller's scopes like every other read: a private resource and its evidence
+  // are invisible outside its scope (not found). A check can be requested by the registered
+  // publisher of the resource (publisher key) or by the operator. No caller can write or edit
+  // verification evidence: only Search's verifier records it, and only from its own retrievals.
+  const verifier = deps.verification;
+  const RID = { type: "string", minLength: 1, maxLength: 200 };
+  const verificationRead = (name: string, description: string, input: ReturnType<typeof obj>, fn: (input: never, viewer: ReturnType<typeof viewerOf>) => Promise<unknown>) =>
+    defineCapability({
+      name,
+      version: 1,
+      description,
+      effect: "observation",
+      authorization: ["search.read"],
+      input,
+      output: anyObject,
+      handler: op(name, "search.read", async (input, { grant }) => ({ output: await fn(input as never, viewerOf(grant.scopes)), units: { results: 1 } })),
+    } as never);
+  capabilities.push(
+    verificationRead(
+      "search.verification.get",
+      "Independent verification of a resource (a capability is checked through the resource that exposes it): what Search can and cannot check for its protocol, the latest result of each check (passed, failed, inconclusive, unavailable, unverifiable or expired) with the last pass, its contract fingerprint, and the schedule. Ownership is reported separately. Verification never contacts the capability, invokes anything, or grants authority.",
+      obj({ id: RID }, ["id"]),
+      (i: { id: string }, viewer) => verifier.status(i.id, viewer),
+    ),
+    verificationRead(
+      "search.verification.history",
+      "Every verification record of a resource, newest first: result, method, verifier, start and completion time, expiry, correlation id, failure classification, observed contract and the evidence it rests on (run, task, observations, retained document). Records are never removed.",
+      obj({ id: RID, limit: { type: "integer", minimum: 1, maximum: 500 }, dimension: { type: "string", enum: ["ownership", "endpoint", "protocol", "capability", "corroboration"] } }, ["id"]),
+      (i: { id: string; limit?: number; dimension?: string }, viewer) => verifier.history(i.id, viewer, { ...(i.limit ? { limit: i.limit } : {}), ...(i.dimension ? { dimension: i.dimension } : {}) }),
+    ),
+    verificationRead(
+      "search.verification.changes",
+      "The contracts Search observed for a resource over time (fingerprint, stated version, first and last seen) and each change between them: items added, removed and changed.",
+      obj({ id: RID }, ["id"]),
+      (i: { id: string }, viewer) => verifier.changes(i.id, viewer),
+    ),
+    verificationRead(
+      "search.verification.availability",
+      "Whether Search could reach the resource's description at each check, with the current state. Unavailable is not withdrawn: only the publisher or an operator retires a resource.",
+      obj({ id: RID, limit: { type: "integer", minimum: 1, maximum: 500 } }, ["id"]),
+      (i: { id: string; limit?: number }, viewer) => verifier.availability(i.id, viewer, i.limit ? { limit: i.limit } : {}),
+    ),
+    verificationRead(
+      "search.verification.relationships",
+      "Evidence-backed relationships of a resource: Search's own associations (same-contract: identical contract fingerprint; shares-endpoint: same endpoint URL) with status (current, superseded, disputed), strength, evidence and first/last observed; weak duplicate candidates (shared hostname or name) for review; and relationships documents assert. Nothing is merged.",
+      obj({ id: RID }, ["id"]),
+      (i: { id: string }, viewer) => verifier.relationships(i.id, viewer),
+    ),
+    defineCapability({
+      name: "search.verification.ranking",
+      version: 1,
+      description: "How evidence adjusts search scores: every signal, its factor and meaning, and the bounds. Ownership and registration are not signals.",
+      effect: "observation",
+      authorization: ["search.read"],
+      input: obj({}),
+      output: anyObject,
+      handler: op("search.verification.ranking", "search.read", async () => ({ output: { signals: RANKING_SIGNALS, bounds: RANKING_BOUNDS, formula: "score = relevance (BM25 x share of terms matched) x clamp(product of signal factors)", notSignals: ["ownership verification", "publisher registration", "duplicate candidates", "any model output"], note: "A higher score does not mean a capability is safe, authorized or endorsed." } })),
+    } as never),
+    defineCapability({
+      name: "search.verification.request",
+      version: 1,
+      description: "Publisher: ask Search to check one of your registered resources now (at most once per 10 minutes per resource). The check is queued and runs within the same budgets as scheduled checks; the result is recorded by Search. A publisher cannot write, edit or remove verification evidence.",
+      effect: "consequential",
+      authorization: ["search.publish"],
+      input: obj({ id: RID, reason: { type: "string", maxLength: 300 } }, ["id"]),
+      output: anyObject,
+      handler: op("search.verification.request", "search.publish", async (input, { grant }) => {
+        const i = input as { id: string; reason?: string };
+        if (!grant.publisherId) throw new VerificationError("FORBIDDEN", "this key does not act for a publisher");
+        const out = await verifier.request(i.id, viewerOf(grant.scopes), { requestedBy: `publisher:${grant.publisherId}`, publisherId: grant.publisherId, ...(i.reason ? { reason: i.reason } : {}) });
+        await deps.publications.audit({ actor: `publisher:${grant.publisherId}`, credentialId: grant.id, publisherId: grant.publisherId, action: "verification.request", resourceId: i.id, outcome: "ok", detail: { queued: out.queued, protocol: out.protocol } });
+        return { output: out };
+      }),
+    } as never),
+    defineCapability({
+      name: "search.admin.verification.request",
+      version: 1,
+      description: "Operator: check a resource now, enrolling it for scheduled verification if it is not enrolled. Same budgets and recording as scheduled checks.",
+      effect: "consequential",
+      authorization: ["search.admin"],
+      input: obj({ id: RID, reason: { type: "string", maxLength: 300 } }, ["id"]),
+      output: anyObject,
+      handler: op("search.admin.verification.request", "search.admin", async (input, { grant }) => {
+        const i = input as { id: string; reason?: string };
+        return { output: await verifier.request(i.id, viewerOf(grant.scopes), { requestedBy: OPERATOR_ID, ...(i.reason ? { reason: i.reason } : {}) }) };
+      }),
+    } as never),
+  );
 
   // ------------------------------------------------------------------ publishing
   //

@@ -124,6 +124,8 @@ Search never invokes a discovered capability and never grants authority. A Searc
 | `publication suspend\|unsuspend\|revoke-ownership <id> --reason r` | Operator actions on a publication, audited. |
 | `publish <url> [--protocol p] [--document f] [--method http\|dns]` | As a publisher, against a running service: draft, preview, ownership challenge, verify, publish. Idempotent. See the [publishing guide](../../docs/guides/publishing.md). |
 | `publish status\|update\|refresh\|retire\|reactivate\|history\|keys …` | Manage publications and the publisher's keys. |
+| `publish verify <publication-id\|resource-id> [--reason r]` · `publish verification <id> [history\|changes\|availability\|relationships]` | As a publisher: request a check of your own resource (once per 10 minutes); read verification. |
+| `verify <resource-id> [status\|history\|changes\|availability\|relationships\|request] [--json]` | Operator: read a resource's verification, or request a check. |
 
 Global: `--data-dir <dir>` (or `APPPORT_SEARCH_DATA_DIR`). An uninitialized data dir exits with status 2 and prints the `init` command to run.
 
@@ -145,6 +147,10 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
 | `POST /v1/browse` `{url, interactions?, includeHtml?, record?, visibility?}` | `search.browse` (only when the browser is enabled) | `search.browse` (+ `search.ingest` to record) |
 | `GET /v1/status` | `search.status` | `search.admin` |
 | `POST /v1/admin/rebuild` | `search.rebuild` | `search.admin` |
+| `GET /v1/resources/:id/verification` · `…/verification/history?limit=&dimension=` · `…/verification/changes` · `…/verification/availability` · `…/relationships` | `search.verification.get` · `.history` · `.changes` · `.availability` · `.relationships` | `search.read` |
+| `GET /v1/verification/ranking` | `search.verification.ranking` | `search.read` |
+| `POST /v1/resources/:id/verification` `{reason?}` | `search.verification.request` | `search.publish` (own registered resources) |
+| `POST /v1/admin/resources/:id/verification` `{reason?}` | `search.admin.verification.request` | `search.admin` |
 | `GET /healthz`, `GET /readyz` | — | none |
 | `/.well-known/appport`, `/appport/manifest`, `/appport/public`, `POST /appport` | AppPort binding | per capability |
 
@@ -184,6 +190,7 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
   - `next`: for AppPort capabilities, the origin, application, capability, version and digest to continue with in AppPort. Other protocols get `available: false` and a reason.
 
   An expired check is reported as `expired`, never as verified. A capability its application stopped publishing is `retired`, with the reason in its history.
+- **Verification** (Slice 8) is described in the [verification guide](../../docs/guides/verification.md). Index results carry `ranking {relevance, factor, signals}`. Capability views carry `assurance` (independently verified, independently observed, publisher-asserted or unknown, plus flags), and each provider's protocol checks. Ownership is never a ranking signal.
 - **Visibility** is enforced when results are read. A key sees only its scopes (default `public`) in results, totals, pages, `get`, `related` and rebuilds.
 
 ## More
@@ -193,4 +200,5 @@ Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every RES
 - [AppPort integration guide](../../docs/guides/appport-integration.md).
 - [From a search to an AppPort call](../../docs/guides/appport-adoption.md): the adoption guide.
 - [Publishing](../../docs/guides/publishing.md), its [CLI and REST reference](../../docs/guides/publishing-reference.md) and the [ownership, security and trust model](../../docs/guides/publishing-trust.md). Publisher dashboard: `/ui/publisher`.
-- ADRs: [providers](../../docs/adr/0001-provider-selection.md), [storage](../../docs/adr/0002-storage.md), [browser runtime](../../docs/adr/0003-browser-runtime.md), [authorization](../../docs/adr/0004-authorization.md), [web search provider](../../docs/adr/0005-web-search-provider.md), [capability discovery and AppPort adoption](../../docs/adr/0006-capability-discovery-and-appport-adoption.md).
+- ADRs: [providers](../../docs/adr/0001-provider-selection.md), [storage](../../docs/adr/0002-storage.md), [browser runtime](../../docs/adr/0003-browser-runtime.md), [authorization](../../docs/adr/0004-authorization.md), [web search provider](../../docs/adr/0005-web-search-provider.md), [capability discovery and AppPort adoption](../../docs/adr/0006-capability-discovery-and-appport-adoption.md), [independent verification](../../docs/adr/0007-independent-verification.md).
+- [Verification guide](../../docs/guides/verification.md) and [evidence model](../../docs/EVIDENCE.md).

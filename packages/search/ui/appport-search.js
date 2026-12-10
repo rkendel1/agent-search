@@ -46,7 +46,9 @@
     ".aps .aps-step h4{margin:0 0 2px;font-size:13px}" +
     ".aps .aps-step.off h4{color:#7a8191}" +
     ".aps pre{background:#f5f7fa;border-radius:4px;padding:6px;overflow:auto;font-size:12px;margin:4px 0;white-space:pre-wrap}" +
-    ".aps ul{margin:2px 0;padding-left:18px}";
+    ".aps ul{margin:2px 0;padding-left:18px}" +
+    ".aps .aps-verify{border-top:1px dashed #d5dae3;margin-top:6px;padding-top:4px}" +
+    ".aps .aps-verify h4{margin:0 0 2px;font-size:13px}";
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -139,7 +141,94 @@
   }
 
   /** The capability detail view. Text only; every value is inserted with textContent. */
-  function renderCapability(c) {
+  var ASSURANCE_TEXT = {
+    "independently-verified": "Independently verified: Search retrieved the description and it held up when checked.",
+    "independently-observed": "Independently observed: Search recorded this itself, but no check of its description has passed.",
+    "publisher-asserted": "Publisher-asserted only: a registered publisher says so; Search has not independently observed or verified it.",
+    unknown: "Unknown: nothing is recorded beyond its identity.",
+  };
+  var RESULT_TEXT = {
+    passed: "passed",
+    failed: "failed: the description was retrieved and did not hold up",
+    inconclusive: "inconclusive: the check could not decide (for example robots.txt refused it, or sources conflict)",
+    unavailable: "unavailable: Search could not reach the description; this is not a withdrawal",
+    unverifiable: "unverifiable: Search has no safe check for this protocol",
+    expired: "expired: it passed, but the result is older than this instance's freshness window",
+  };
+
+  function checkLine(x) {
+    var r = x.result || x.state;
+    return x.target + " · " + (RESULT_TEXT[r] || r) + " · " + x.checkedAt + (x.failure ? " · " + x.failure.category + (x.failure.detail ? ": " + x.failure.detail : "") : "") + (x.lastPassedAt && r !== "passed" ? " · last passed " + x.lastPassedAt : "") + (x.lastVerifiedAt && r !== "verified" ? " · last passed " + x.lastVerifiedAt : "");
+  }
+
+  /** Verification: summary from the capability view, details fetched on request. */
+  function renderVerification(c, request) {
+    var box = el("div", "aps-verify");
+    box.appendChild(el("h4", null, "Verification"));
+    var a = c.assurance;
+    if (a) {
+      box.appendChild(el("div", "aps-assurance", ASSURANCE_TEXT[a.state] || a.state));
+      var flags = [];
+      if (a.latestCheckFailed) flags.push("the latest check failed");
+      if (a.stale) flags.push("stale");
+      if (a.conflicting) flags.push("sources or declarations conflict");
+      if (a.unavailable) flags.push("unavailable when last checked");
+      if (flags.length) box.appendChild(el("div", "aps-flags", "Also: " + flags.join("; ") + "."));
+      box.appendChild(el("div", "aps-note", a.note));
+    }
+    c.providers.forEach(function (p) {
+      var v = p.verification || [];
+      box.appendChild(el("div", null, p.title + " — protocol checks: " + (v.length ? "" : "none recorded")));
+      if (v.length) box.appendChild(list(v.map(checkLine)));
+    });
+    var more = el("button", "aps-details", "Verification details");
+    more.type = "button";
+    var out = el("div", "aps-vdetail");
+    more.addEventListener("click", function () {
+      if (out.childNodes.length) {
+        out.textContent = "";
+        return;
+      }
+      more.disabled = true;
+      var id = encodeURIComponent(c.id);
+      Promise.all([
+        request("GET", "/v1/resources/" + id + "/verification"),
+        request("GET", "/v1/resources/" + id + "/verification/changes"),
+        request("GET", "/v1/resources/" + id + "/verification/availability"),
+        request("GET", "/v1/resources/" + id + "/relationships"),
+      ])
+        .then(function (rs) {
+          var st = rs[0], ch = rs[1], av = rs[2], rel = rs[3];
+          out.appendChild(el("div", null, "Checked: " + (st.checkedThrough ? "through its provider " + st.checkedThrough.provider : st.resourceId) + " · protocol " + st.protocol + (st.support.supported ? "" : " · not checkable: " + (st.support.reason || "unsupported"))));
+          out.appendChild(el("div", null, "Latest results:"));
+          out.appendChild(list(st.checks.length ? st.checks.map(checkLine) : ["no verification has run"]));
+          var sc = st.schedule;
+          out.appendChild(el("div", null, sc.enrolled ? "Re-verification: " + sc.state + (sc.nextAt ? ", next " + sc.nextAt : "") + (sc.consecutiveFailures ? ", " + sc.consecutiveFailures + " consecutive failures" : "") : "Re-verification: not scheduled"));
+          out.appendChild(el("div", null, st.ownership.note + " (" + st.ownership.records + " ownership records)"));
+          out.appendChild(el("div", null, "Contract versions observed: " + ch.versions.length));
+          if (ch.changes.length) out.appendChild(list(ch.changes.map(function (x) { return x.at + " changed: " + [x.added.length ? "added " + x.added.join(", ") : "", x.removed.length ? "removed " + x.removed.join(", ") : "", x.changed.length ? "changed " + x.changed.join(", ") : ""].filter(Boolean).join("; "); })));
+          out.appendChild(el("div", null, "Availability: " + av.current + (av.withdrawn ? " · withdrawn by its publisher or an operator" : "") + " · " + av.summary.reachable + " reachable, " + av.summary.unreachable + " unreachable, " + av.summary.undecided + " undecided of " + av.summary.attempts + " checks"));
+          if (av.attempts.length) out.appendChild(list(av.attempts.slice(0, 10).map(function (x) { return x.at + " " + x.result + (x.category ? " (" + x.category + ")" : ""); })));
+          out.appendChild(el("div", "aps-note", av.note));
+          var assoc = rel.associations.concat(rel.duplicateCandidates);
+          out.appendChild(el("div", null, "Relationships found by Search: " + (assoc.length ? "" : "none")));
+          if (assoc.length) out.appendChild(list(assoc.map(function (x) { return x.kind + " · " + x.other + " · " + x.strength + " · " + x.status + " · " + x.method; })));
+          out.appendChild(el("div", "aps-note", rel.semantics.note));
+          out.appendChild(el("div", "aps-note", st.note));
+        })
+        .catch(function (e) {
+          out.appendChild(el("div", "aps-error", "Could not load verification: " + e.message));
+        })
+        .then(function () {
+          more.disabled = false;
+        });
+    });
+    box.appendChild(more);
+    box.appendChild(out);
+    return box;
+  }
+
+  function renderCapability(c, request) {
     var panel = el("div", "aps-panel");
     var s1 = step(1, "Discover", true);
     s1.appendChild(el("div", null, "Found by Search in " + (c.providers.length ? c.providers.map(function (p) { return p.title + " (" + p.type + ")"; }).join(", ") : "no visible provider") + ". Discovery does not establish trust."));
@@ -184,6 +273,7 @@
       s2.appendChild(el("div", null, "History:"));
       s2.appendChild(list(c.history.events.map(function (e) { return e.at + " " + e.kind + (e.reason ? ": " + e.reason : ""); })));
     }
+    s2.appendChild(renderVerification(c, request));
     panel.appendChild(s2);
 
     var n = c.next || {};
@@ -345,7 +435,7 @@
           details.disabled = true;
           request("GET", "/v1/capabilities/" + encodeURIComponent(r.id))
             .then(function (c) {
-              li.appendChild(renderCapability(c));
+              li.appendChild(renderCapability(c, request));
             })
             .catch(function (e) {
               li.appendChild(el("div", "aps-panel aps-error", "Could not load details: " + e.message));

@@ -4,7 +4,7 @@ import { AuthorityError, OPERATOR_ID, PERMISSIONS, type Permission } from "./aut
 import { ConfigError, ENV, baseUrl, configPath, initDataDir, loadConfig, type SearchConfig } from "./config.js";
 import { startHttp } from "./http.js";
 import { createPublisher } from "./app.js";
-import { publishCommand } from "./publish-cli.js";
+import { printVerification, publishCommand } from "./publish-cli.js";
 import { SearchRuntime, SearchWorker } from "./runtime.js";
 import { mcpRegistryProvider } from "./providers.js";
 import { summarizeRun, type Seed } from "@appport/search-ingest";
@@ -46,6 +46,8 @@ Publish (as a publisher, against a running service: ${ENV.apiKey} = a publisher 
   publish update <publication-id> --document <file> | --tools <file>
   publish refresh|retire|reactivate|history <publication-id> [--reason <text>]
   publish keys | publish keys rotate|revoke <key-id>
+  publish verify <publication-id|resource-id> [--reason <text>]    ask Search to check it now
+  publish verification <id> [history|changes|availability|relationships] [--json]
 
 Run
   start [--no-worker] [--port <n>] [--host <addr>]   HTTP API (+ worker unless --no-worker)
@@ -54,6 +56,8 @@ Run
 Operate (as the operator; no key needed)
   ingest <origin-url>... [--registry <name>] [--scope <s>] [--wait <seconds>]
   rebuild                   Rebuild the index from the ledger
+  verify <resource-id> [status|history|changes|availability|relationships|request] [--json]
+                            Independent verification: read results, or queue a check now (request)
   status [--json]
   snippet                   Print the UI embed snippet
 
@@ -310,6 +314,43 @@ export async function main(argv: string[]): Promise<number> {
       const actor = { kind: "operator" as const, id: OPERATOR_ID };
       const v = sub === "suspend" ? await rt.publications.suspend(actor, arg, values.reason!) : sub === "unsuspend" ? await rt.publications.unsuspend(actor, arg, values.reason!) : await rt.publications.revokeOwnership(actor, arg, values.reason!);
       out(values.json ? JSON.stringify(v) : `${v.id}: ${v.state}, ownership ${v.ownership.status}`);
+      return 0;
+    });
+  }
+
+  if (command === "verify") {
+    if (!sub) {
+      err("usage: appport-search verify <resource-id> [status|history|changes|availability|relationships|request] [--json]");
+      return 1;
+    }
+    const action = arg ?? "status";
+    if (!["status", "history", "changes", "availability", "relationships", "request"].includes(action)) {
+      err(`unknown verify action "${action}"`);
+      return 1;
+    }
+    return withRuntime(config, async (rt) => {
+      // The operator reads in the resource's own scope.
+      const scope = await rt.ledger.scopeOf(sub);
+      if (!scope) {
+        err(`resource ${sub} not found`);
+        return 1;
+      }
+      const viewer = { scopes: [visibilityOfScope(scope)] };
+      const v = rt.verification;
+      const r =
+        action === "request"
+          ? await v.request(sub, viewer, { requestedBy: OPERATOR_ID, ...(values.reason ? { reason: values.reason } : {}) })
+          : action === "history"
+            ? await v.history(sub, viewer)
+            : action === "changes"
+              ? await v.changes(sub, viewer)
+              : action === "availability"
+                ? await v.availability(sub, viewer)
+                : action === "relationships"
+                  ? await v.relationships(sub, viewer)
+                  : await v.status(sub, viewer);
+      if (values.json || action !== "status") out(JSON.stringify(r, null, values.json ? 0 : 2));
+      else printVerification({ out, err }, r as never);
       return 0;
     });
   }

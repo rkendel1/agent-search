@@ -12,6 +12,9 @@ import {
   NETWORKS,
   RESOURCE_TYPES,
   VERIFICATION_DIMENSIONS,
+  VERIFICATION_OUTCOMES,
+  ASSOCIATION_KINDS,
+  type AssociationRecord,
   type IdentifierInput,
   type IdentifierRecord,
   type LifecycleEvent,
@@ -66,6 +69,7 @@ const C = {
   candidates: "duplicate_candidates",
   registrations: "registrations",
   registrationEvents: "registration_events",
+  associations: "associations",
 } as const;
 
 /** Hard cap on records read for one resource view. Exceeding it is an error, never a silent truncation. */
@@ -206,7 +210,12 @@ export class ResourceLedger {
       [C.relationships, "from"],
       [C.relationships, "to"],
       [C.verifications, "resourceId"],
+      [C.verifications, "fingerprint"],
       [C.events, "resourceId"],
+      [C.associations, "a"],
+      [C.candidates, "resourceId"],
+      [C.candidates, "otherResourceId"],
+      [C.associations, "b"],
       [C.registrationEvents, "resourceId"],
     ];
     for (const [collection, field] of declare) {
@@ -684,10 +693,16 @@ export class ResourceLedger {
   /** Append a verification record. Never replaces earlier records. */
   async recordVerification(input: VerificationInput, viewer: Viewer, options: { idempotencyKey?: string } = {}): Promise<VerificationRecord> {
     if (!VERIFICATION_DIMENSIONS.includes(input.dimension)) throw new LedgerError("INVALID_INPUT", "unknown dimension");
-    if (!["verified", "failed", "unverifiable"].includes(input.outcome)) throw new LedgerError("INVALID_INPUT", "unknown outcome");
+    if (!VERIFICATION_OUTCOMES.includes(input.outcome)) throw new LedgerError("INVALID_INPUT", "unknown outcome");
     if (!input.method || !input.evidence?.kind) throw new LedgerError("INVALID_INPUT", "method and evidence.kind are required");
     assertIso(input.checkedAt, "checkedAt");
     if (input.expiresAt) assertIso(input.expiresAt, "expiresAt");
+    if (input.startedAt) assertIso(input.startedAt, "startedAt");
+    // Only a passing check may carry an expiry: a failure does not lapse into "unverified".
+    if (input.expiresAt && input.outcome !== "verified") throw new LedgerError("INVALID_INPUT", "only a verified outcome may expire");
+    if (input.contract && (typeof input.contract.fingerprint !== "string" || !input.contract.fingerprint)) throw new LedgerError("INVALID_INPUT", "contract.fingerprint is required");
+    if (input.contract?.items && Object.keys(input.contract.items).length > 1000) throw new LedgerError("TOO_LARGE", "contract.items is limited to 1000 entries");
+    if (input.failure?.detail && input.failure.detail.length > 2000) throw new LedgerError("TOO_LARGE", "failure.detail is limited to 2000 characters");
     const { resource } = await this.#visibleResource(input.resourceId, viewer);
     const id = options.idempotencyKey ? `ver_${digest([resource.id, options.idempotencyKey])}` : newId("ver", this.#now());
     if (options.idempotencyKey) {
@@ -700,6 +715,7 @@ export class ResourceLedger {
       id,
       scopeKey: resource.scopeKey,
       recordedAt: this.#now().toISOString(),
+      ...(input.contract ? { fingerprint: input.contract.fingerprint } : {}),
     };
     const change = this.#change("verified", resource.scopeKey, [resource.id], record.id);
     try {
@@ -712,6 +728,106 @@ export class ResourceLedger {
       throw error;
     }
     return record;
+  }
+
+  /**
+   * Every verification record of a resource (and resources merged into it), oldest first.
+   * Newer records supersede older ones in the summary; none is ever removed.
+   */
+  async verifications(resourceId: string, viewer: Viewer, filter: { dimension?: string; target?: string } = {}): Promise<VerificationRecord[]> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    const records = await this.#queryAll<VerificationRecord>(C.verifications, [{ field: "resourceId", in: [resource.id, ...resource.aliases] }, { field: "scopeKey", eq: resource.scopeKey }]);
+    return records
+      .map((r) => strip(r)!)
+      .filter((r) => (!filter.dimension || r.dimension === filter.dimension) && (!filter.target || r.target === filter.target))
+      .sort((a, b) => a.checkedAt.localeCompare(b.checkedAt) || a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
+  }
+
+  /** Verification records in one scope that observed this contract fingerprint (bounded). System read for relating resources. */
+  async verificationsByFingerprint(fingerprint: string, scopeKey: string, limit = 200): Promise<VerificationRecord[]> {
+    const page = await this.db.query({ collection: C.verifications, where: [{ field: "fingerprint", eq: fingerprint }, { field: "scopeKey", eq: scopeKey }], limit: Math.min(limit, 1000) } as never);
+    return (page.records as unknown as Stored<VerificationRecord>[]).map((r) => strip(r)!);
+  }
+
+  /** Observations by id that the viewer may see (others are omitted, indistinguishable from absent). */
+  async observations(ids: readonly string[], viewer: Viewer): Promise<ObservationRecord[]> {
+    const scopes = new Set(this.#scopeKeys(viewer));
+    const out: ObservationRecord[] = [];
+    for (const id of [...new Set(ids)].slice(0, 2000)) {
+      const o = strip(await this.#get<ObservationRecord>(C.observations, id));
+      if (o && scopes.has(o.scopeKey)) out.push(o);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- associations
+
+  /**
+   * Record that Search's own evidence relates two resources of one scope. Idempotent per
+   * (kind, pair): a repeat refreshes lastObservedAt and evidence; a status change is kept in
+   * history. Never merges, and never touches either resource's identity or registration.
+   */
+  async associate(input: { kind: AssociationRecord["kind"]; a: string; b: string; strength: AssociationRecord["strength"]; method: string; basis: string; status: AssociationRecord["status"]; reason: string; verifications: string[]; at: string }, viewer: Viewer): Promise<AssociationRecord> {
+    if (!ASSOCIATION_KINDS.includes(input.kind)) throw new LedgerError("INVALID_INPUT", "unknown association kind");
+    assertIso(input.at, "at");
+    const [{ resource: ra }, { resource: rb }] = await Promise.all([this.#visibleResource(input.a, viewer), this.#visibleResource(input.b, viewer)]);
+    if (ra.id === rb.id) throw new LedgerError("INVALID_INPUT", "an association needs two resources");
+    if (ra.scopeKey !== rb.scopeKey) throw new LedgerError("CONFLICT", "associations never cross visibility scopes");
+    const [a, b] = [ra.id, rb.id].sort() as [string, string];
+    const id = `asc_${digest([ra.scopeKey, input.kind, a, b])}`;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const prior = await this.#get<AssociationRecord>(C.associations, id);
+      const history = prior ? [...prior.history] : [];
+      if (!prior || prior.status !== input.status) history.push({ at: input.at, status: input.status, reason: input.reason.slice(0, 300) });
+      const next: AssociationRecord = {
+        id,
+        kind: input.kind,
+        a,
+        b,
+        scopeKey: ra.scopeKey,
+        strength: input.strength,
+        method: input.method,
+        status: input.status,
+        basis: input.basis,
+        evidence: { verifications: [...new Set([...(prior?.evidence.verifications ?? []), ...input.verifications])].slice(-20) },
+        firstObservedAt: prior?.firstObservedAt ?? input.at,
+        lastObservedAt: prior && prior.lastObservedAt > input.at ? prior.lastObservedAt : input.at,
+        history: history.slice(-50),
+      };
+      const change = this.#change("associated", ra.scopeKey, [a, b], id);
+      try {
+        await this.db.transaction(async (tx) => {
+          tx.collection(C.associations).set(id, next, (prior ? { ifVersion: prior.__version } : { requireAbsent: true }) as never);
+          tx.collection(C.changes).set(change.id, change, { requireAbsent: true } as never);
+        });
+        return next;
+      } catch (error) {
+        if (!isPrecondition(error)) throw error;
+      }
+    }
+    throw new LedgerError("CONFLICT", "the association changed concurrently; retry");
+  }
+
+  /** Associations involving a resource, as the viewer may see them (both ends must be visible). */
+  async associations(resourceId: string, viewer: Viewer): Promise<AssociationRecord[]> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    const scope: Where = { field: "scopeKey", eq: resource.scopeKey };
+    const [asA, asB] = await Promise.all([
+      this.#queryAll<AssociationRecord>(C.associations, [{ field: "a", eq: resource.id }, scope]),
+      this.#queryAll<AssociationRecord>(C.associations, [{ field: "b", eq: resource.id }, scope]),
+    ]);
+    return [...asA, ...asB].map((r) => strip(r)!).sort((x, y) => x.firstObservedAt.localeCompare(y.firstObservedAt) || x.id.localeCompare(y.id));
+  }
+
+  /** Weak-identifier duplicate candidates involving one resource (shared hostname or name). */
+  async duplicateCandidatesOf(resourceId: string, viewer: Viewer): Promise<DuplicateCandidate[]> {
+    const { resource } = await this.#visibleResource(resourceId, viewer);
+    const scope: Where = { field: "scopeKey", eq: resource.scopeKey };
+    const [x, y] = await Promise.all([
+      this.#queryAll<DuplicateCandidate & { scopeKey: string }>(C.candidates, [{ field: "resourceId", eq: resource.id }, scope]),
+      this.#queryAll<DuplicateCandidate & { scopeKey: string }>(C.candidates, [{ field: "otherResourceId", eq: resource.id }, scope]),
+    ]);
+    return [...x, ...y].map(({ resourceId, otherResourceId, reason }) => ({ resourceId, otherResourceId, reason }));
   }
 
   // ---------------------------------------------------------------- lifecycle

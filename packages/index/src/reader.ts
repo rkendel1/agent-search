@@ -75,6 +75,61 @@ export function effectiveLabels(doc: Pick<StoredDoc, "labels" | "labelExpiry">, 
   return { labels, expired };
 }
 
+/**
+ * Evidence signals that adjust relevance. Each multiplies the BM25 relevance; the product is
+ * clamped to [0.6, 1.1], so evidence reorders results of similar relevance but cannot lift an
+ * irrelevant result over a relevant one. A capability takes a signal from its own evidence or,
+ * when it has none of its own, from a provider's (checks are recorded on the descriptor).
+ *
+ * Not signals, by design: ownership verification and publisher registration (they say who
+ * controls an origin, not whether the description is real), duplicate candidates (shown, never
+ * demoted), and anything a model infers. A high score does not mean safe, authorized or endorsed.
+ */
+export const RANKING_SIGNALS: Readonly<Record<string, { factor: number; meaning: string }>> = {
+  verified: { factor: 1.1, meaning: "Search retrieved and checked the description itself and the check is current (protocol, capability or endpoint verification)" },
+  "verification-failed": { factor: 0.85, meaning: "the latest check of the published description ran and did not pass (absent, invalid, cross-origin, identity mismatch)" },
+  "declared-mismatch": { factor: 0.9, meaning: "what the registered publisher submitted differs from what Search retrieved" },
+  unavailable: { factor: 0.9, meaning: "the description could not be retrieved at the latest attempt (not a withdrawal)" },
+  stale: { factor: 0.95, meaning: "not observed within the staleness window" },
+};
+export const RANKING_BOUNDS = { min: 0.6, max: 1.1 } as const;
+const RANKING_VERIFIED = new Set(["protocol-verified", "capability-verified", "endpoint-verified"]);
+
+export interface RankingSignal {
+  signal: string;
+  factor: number;
+  /** "own" or the provider resource id the signal came from. */
+  via: string;
+  meaning: string;
+}
+
+/** The evidence factor for one document. Pure. */
+export function evidenceRanking(
+  doc: Pick<StoredDoc, "availability" | "lastObservedAt">,
+  labels: readonly string[],
+  providers: readonly { id: string; labels: readonly string[]; availability: string }[],
+  now: Date,
+  staleMs: number,
+): { factor: number; signals: RankingSignal[] } {
+  const signals: RankingSignal[] = [];
+  const add = (signal: string, via: string) => signals.push({ signal, factor: RANKING_SIGNALS[signal]!.factor, via, meaning: RANKING_SIGNALS[signal]!.meaning });
+  const has = (ls: readonly string[], test: (l: string) => boolean) => ls.some(test);
+  const from = (test: (l: string) => boolean): string | undefined => (has(labels, test) ? "own" : providers.find((p) => has(p.labels, test))?.id);
+  const verified = from((l) => RANKING_VERIFIED.has(l));
+  const failed = from((l) => l === "verification-failed");
+  const mismatch = from((l) => l === "declared-mismatch");
+  // A failure at the latest check outweighs an older pass on the same resource: no boost then.
+  if (verified && !(failed && failed === verified)) add("verified", verified);
+  if (failed) add("verification-failed", failed);
+  if (mismatch) add("declared-mismatch", mismatch);
+  const unavailable = doc.availability === "unavailable" ? "own" : providers.find((p) => p.availability === "unavailable")?.id;
+  if (unavailable) add("unavailable", unavailable);
+  if (!doc.lastObservedAt || now.getTime() - Date.parse(doc.lastObservedAt) > staleMs) add("stale", "own");
+  const raw = signals.reduce((f, s) => f * s.factor, 1);
+  const factor = Math.round(Math.min(RANKING_BOUNDS.max, Math.max(RANKING_BOUNDS.min, raw)) * 1e6) / 1e6;
+  return { factor, signals };
+}
+
 export interface QueryRequest {
   q?: string;
   types?: string[];
@@ -85,7 +140,11 @@ export interface QueryRequest {
 
 export interface Hit {
   doc: StoredDoc;
+  /** relevance x evidence factor. */
   score: number;
+  /** BM25 relevance before evidence. */
+  relevance?: number;
+  ranking?: { factor: number; signals: RankingSignal[] };
   matchedTerms: string[];
   /** Labels as of the query: see effectiveLabels. */
   labels: string[];
@@ -115,7 +174,10 @@ export class IndexReader {
 
   readonly #now: () => Date;
 
-  constructor(ledger: ResourceLedger, options: { now?: () => Date } = {}) {
+  readonly #staleMs: number;
+
+  constructor(ledger: ResourceLedger, options: { now?: () => Date; staleAfterDays?: number } = {}) {
+    this.#staleMs = (options.staleAfterDays ?? 30) * 24 * 3600_000;
     this.#db = ledger.db;
     this.#now = options.now ?? (() => new Date());
   }
@@ -269,6 +331,7 @@ export class IndexReader {
       for (const p of parts) for (const [id, d] of p.docs) candidates.set(id, d);
     }
     const now = this.#now();
+    const docOf = (id: string) => parts.find((p) => p.docs.has(id))?.docs.get(id);
     const fields = (have: readonly { name: string }[] | undefined, want: string[]) => want.every((w) => (have ?? []).some((f) => f.name.toLowerCase() === w));
     const media = (have: readonly string[] | undefined, want: string[]) => (have ?? []).some((m) => want.some((w) => m.toLowerCase() === w || m.toLowerCase().startsWith(`${w};`)));
     const pass = (d: StoredDoc, eff: string[]) =>
@@ -306,7 +369,13 @@ export class IndexReader {
         score += idf.get(t)! * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * d.length) / avgdl)));
       }
       if (terms.length) score *= 0.5 + 0.5 * (matched.length / terms.length);
-      hits.push({ doc: d, score: Math.round(score * 1e6) / 1e6, matchedTerms: matched, labels: eff.labels, expired: eff.expired });
+      const relevance = Math.round(score * 1e6) / 1e6;
+      const providerEvidence = d.providers
+        .map((p) => docOf(p.id))
+        .filter((x): x is StoredDoc => !!x)
+        .map((x) => ({ id: x.resourceId, labels: effectiveLabels(x, now).labels, availability: x.availability }));
+      const ranking = evidenceRanking(d, eff.labels, providerEvidence, now, this.#staleMs);
+      hits.push({ doc: d, score: Math.round(relevance * ranking.factor * 1e6) / 1e6, relevance, ranking, matchedTerms: matched, labels: eff.labels, expired: eff.expired });
     }
     hits.sort((x, y) => y.score - x.score || x.doc.title.localeCompare(y.doc.title) || x.doc.resourceId.localeCompare(y.doc.resourceId));
     const page = hits.slice(offset, offset + limit);

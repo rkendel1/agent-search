@@ -278,7 +278,9 @@ test("capability mode: intent discovery, the five steps, and Connect/Use only wh
   assert.match(a2a[2]!.text ?? "", /Use an A2A client/);
   assert.match(a2a[3]!.text ?? "", /Authentication required \(as stated\)/);
   assert.match(a2a[4]!.text ?? "", /Search never invokes/);
-  assert.equal(await page.$$eval(".aps li:first-child .aps-panel button", (xs) => xs.length), 0, "nothing to press");
+  // The only control in the panel reads Search's own verification records; nothing connects or invokes.
+  assert.equal(await page.$$eval(".aps li:first-child .aps-panel button", (xs) => xs.filter((b) => !b.closest(".aps-verify")).length), 0, "nothing to press");
+  assert.deepEqual(await page.$$eval(".aps li:first-child .aps-verify button", (xs) => xs.map((b) => b.textContent)), ["Verification details"]);
   assert.match((await page.textContent(".aps li:first-child .aps-panel")) ?? "", /Native identity: A2A 1\.0 · skill · id main/);
   assert.deepEqual(errors, []);
   await page.close();

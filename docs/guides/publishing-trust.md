@@ -126,3 +126,14 @@ publish, refresh, retire, reactivate, visibility, transfer offer/accept/complete
 suspend, unsuspend, revoke and transfer; worker outcomes; and every refused attempt on another
 publisher's publication. A publisher reads its own through `GET /v1/publisher` and each
 publication's history.
+
+## Independent verification (Slice 8)
+
+Ownership says who controls an origin. It says nothing about whether the published
+description is accurate. Search's verifier checks that separately, by retrieving the
+description itself on a schedule: A2A cards, OpenAPI documents and AppPort descriptions.
+It records `passed`, `failed`, `inconclusive`, `unavailable` or `unverifiable`, with a
+contract fingerprint and change history. A publisher can *request* a check of its own
+resources, once per 10 minutes. It cannot write, edit or remove a verification record, and
+ownership has no weight in ranking. See the [verification guide](verification.md) and the
+[evidence model](../EVIDENCE.md).
