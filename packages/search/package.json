@@ -2,7 +2,7 @@
   "name": "@appport/search",
   "version": "0.1.0",
   "description": "AppPort Search: a standalone, self-hosted search service over an authoritative resource ledger. REST and AppPort APIs, API keys, a durable worker, an optional isolated browser, a TypeScript client and a drop-in search UI.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "appport-search": "dist/src/cli.js"

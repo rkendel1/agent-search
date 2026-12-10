@@ -120,5 +120,5 @@ From the release security audit; each has a regression test that fails on the ea
   - a Chromium journey through the federation operator page.
 - Docs (`docs/operations/`): configuration, keys and identity, backup and restore, upgrade,
   compatibility, release checklist. Also `SECURITY.md`.
-- Package metadata (repository, license, `publishConfig`), a `LICENSE` (Apache-2.0) and a
+- Package metadata (repository, license, `publishConfig`), a `LICENSE` (MIT) and a
   README in every package.

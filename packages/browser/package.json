@@ -2,7 +2,7 @@
   "name": "@appport/search-browser",
   "version": "0.1.0",
   "description": "AppPort Search browser runtime: renders JavaScript pages in an isolated headless browser whose every request is answered by the Search retriever, under bounded, read-only interaction.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

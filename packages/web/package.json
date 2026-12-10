@@ -2,7 +2,7 @@
   "name": "@appport/search-web",
   "version": "0.1.0",
   "description": "AppPort Search general web search: a provider-neutral adapter contract, bounded and isolated provider calls, transient retention enforcement, and deterministic, explainable ranking. Provider output is never written to the ledger or index.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {
