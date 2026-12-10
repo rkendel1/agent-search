@@ -67,6 +67,21 @@ export interface FederationReadPolicy {
   hidden: ReadonlySet<string>;
   /** Peers whose imports appear only once this installation verified them itself. */
   requireVerified: ReadonlySet<string>;
+  /**
+   * Slice 10: how an import's signature reads now (the host classifies it from the current trust
+   * in the signing key). Hidden classes never appear. Signing is not a ranking signal.
+   */
+  signature?: (peerId: string, signature: { kid: string; receivedAt: string } | undefined) => SignatureReading;
+}
+
+export interface SignatureReading {
+  /** valid-current, valid-historical, key-compromised, signed-after-compromise, revoked, key-unknown, legacy-unsigned. */
+  state: string;
+  hidden: boolean;
+  /** Why it reads this way, for a person. */
+  explanation: string;
+  key?: { kid: string; status: string; fingerprint?: string; compromisedAt?: string; retiredAt?: string; revokedAt?: string };
+  peerTrust?: string;
 }
 
 const VERIFIED_LABELS = new Set(["ownership-verified", "endpoint-verified", "protocol-verified", "capability-verified", "independently-corroborated"]);
@@ -375,7 +390,7 @@ export class IndexReader {
       (!origin || origin.includes(d.federation ? "federated" : "local")) &&
       (!peers || (!!d.federation && peers.includes(d.federation.peerId))) &&
       // The operator's peer policy: hidden peers never show; some need a local check first.
-      (!d.federation || !fed || (!fed.hidden.has(d.federation.peerId) && (!fed.requireVerified.has(d.federation.peerId) || verifiedHere(d, eff))));
+      (!d.federation || !fed || (!fed.hidden.has(d.federation.peerId) && (!fed.requireVerified.has(d.federation.peerId) || verifiedHere(d, eff)) && !(fed.signature && fed.signature(d.federation.peerId, signatureOf(d.federation)).hidden)));
 
     const k1 = 1.2;
     const b = 0.75;
@@ -409,3 +424,8 @@ export class IndexReader {
 }
 
 export type { IndexState };
+
+/** The signature fields of a federated document, as the classifier takes them. */
+export function signatureOf(f: { signingKid?: string; signedReceivedAt?: string; receivedAt?: string }): { kid: string; receivedAt: string } | undefined {
+  return f.signingKid ? { kid: f.signingKid, receivedAt: f.signedReceivedAt ?? f.receivedAt ?? "" } : undefined;
+}

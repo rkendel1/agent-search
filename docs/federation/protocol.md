@@ -1,4 +1,11 @@
-# Federation protocol: `appport-search-federation`, version 1
+# Federation protocol: `appport-search-federation`, versions 1 and 2
+
+> **Version 2 (Slice 10)** adds an identity document, per-record signatures and explicit
+> version negotiation. It is specified in [signed-records.md](signed-records.md) and
+> [identity.md](identity.md). Everything below still holds for version 2, except that a v2
+> receiver refuses a v1-only peer unless its operator opts into legacy `quarantine` or
+> `permit`. In v2 the revision is the sha256 of the record body without `updatedAt` (and,
+> for a tombstone, with it); integrity is the signature.
 
 This is the wire contract between two independently operated AppPort Search installations.
 It is read-only discovery and nothing else. A record says what the originating network

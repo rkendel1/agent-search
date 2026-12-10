@@ -10,6 +10,11 @@ decisions. Federation shares **discovery, not authority**:
 Design: [ADR 0008](../adr/0008-federation-trust-and-provenance.md). Wire contract:
 [protocol](../federation/protocol.md).
 
+> **Slice 10.** Peers sign their records, and you trust a peer's keys by fingerprint,
+> exchanged out of band. A new peer is not synced until its key is trusted, and unsigned (v1)
+> peers are refused unless you opt in. See the [peer trust guide](federation-trust.md),
+> which includes migration from Slice 9.
+
 ## Concepts
 
 | Term | Meaning |

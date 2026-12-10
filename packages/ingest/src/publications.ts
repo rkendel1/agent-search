@@ -670,6 +670,7 @@ export class PublicationService {
     if (rec.state === "published") {
       if (!this.#ownershipCurrent(rec)) throw err("FORBIDDEN", "ownership verification has expired; verify ownership again before changing what is published");
       const session = this.#session(rec, await this.#publisher(rec.publisherId));
+      await this.#ensureProof(rec);
       const r = await this.#publishing.submitDocument(session, { adapter, body: doc.body, url: rec.canonicalUrl, idempotencyKey: doc.hash });
       recorded = { observationId: r.observationId, capabilities: r.capabilities.length, ...(r.lifecycle ? { lifecycle: r.lifecycle } : {}), findings: r.findings };
     }
@@ -774,6 +775,7 @@ export class PublicationService {
     }
     const ownership: Ownership = { status: "verified", method: c.method, challengeId: c.id, publisherId: me, checkedAt: at, expiresAt: new Date(now.getTime() + this.limits.ownershipTtlMs).toISOString(), verificationIds: [], evidence: result.evidence };
     rec = (await this.#load(rec.id))!;
+    await this.#recordProof(rec, ownership, "verified", me);
     // A transfer completes when the recipient who accepted it proves ownership.
     if (rec.publisherId !== me && rec.transfer?.toPublisherId === me && rec.transfer.acceptedAt) {
       return this.#completeTransfer(actor, rec, ownership);
@@ -785,6 +787,33 @@ export class PublicationService {
     await this.#save(rec, changes);
     await this.audit({ ...this.#auditBase(actor), action: "ownership.verify", publicationId: rec.id, ...(rec.resourceId ? { resourceId: rec.resourceId } : {}), outcome: "ok", detail: { challengeId: c.id, method: c.method, expiresAt: ownership.expiresAt, evidence: result.evidence } });
     return { outcome: "verified" as const, evidence: result.evidence, publication: await this.#view((await this.#load(rec.id))!) };
+  }
+
+  /**
+   * Record the ownership outcome as an origin proof in the ledger: the registration identity
+   * boundary reads it (Slice 10). The publication record keeps its own copy for its lifecycle.
+   */
+  async #recordProof(rec: PublicationRecord, o: Ownership, status: "verified" | "failed" | "revoked", publisherId = o.publisherId): Promise<void> {
+    await this.#ledger.recordOriginProof({
+      publisherId,
+      origin: rec.origin,
+      status,
+      method: o.method === "http" ? "https-well-known-token" : o.method === "dns" ? "dns-txt-token" : "operator",
+      checkedAt: o.checkedAt,
+      ...(status === "verified" && o.expiresAt ? { expiresAt: o.expiresAt } : {}),
+      recordedBy: "publication-ownership",
+      evidence: { publicationId: rec.id, ...(o.challengeId ? { challengeId: o.challengeId } : {}) },
+      ...(o.reason ? { reason: o.reason } : {}),
+    });
+  }
+
+  /** Publications verified before origin proofs existed: their stored, current ownership becomes one. */
+  async #ensureProof(rec: PublicationRecord): Promise<void> {
+    const o = rec.ownership;
+    if (!o || o.status !== "verified" || o.publisherId !== rec.publisherId || !this.#ownershipCurrent(rec)) return;
+    const p = await this.#ledger.originProof(rec.publisherId, rec.origin);
+    if (p?.status === "verified" && p.expiresAt && p.expiresAt >= (o.expiresAt ?? "")) return;
+    await this.#recordProof(rec, o, "verified");
   }
 
   /** Write the ownership evidence onto the published primary resource (never onto its capabilities). */
@@ -831,9 +860,11 @@ export class PublicationService {
       if (result.ok) {
         const o: Ownership = { ...rec.ownership!, checkedAt: at, expiresAt: new Date(this.#now().getTime() + this.limits.ownershipTtlMs).toISOString(), lastRevalidationAt: at, evidence: result.evidence };
         if (rec.resourceId) o.verificationIds = [...o.verificationIds, await this.#recordOwnership(rec, o)].slice(-20);
+        await this.#recordProof(rec, o, "verified");
         await this.#save(rec, { ownership: o });
         await this.audit({ actor: "service:revalidation", publisherId: rec.publisherId, action: "ownership.revalidate", publicationId: rec.id, outcome: "ok", detail: { method: c.method, expiresAt: o.expiresAt } });
       } else {
+        await this.#recordProof(rec, { ...rec.ownership!, checkedAt: at, reason: String(result.reason ?? "revalidation failed") }, "failed");
         await this.#save(rec, { ownership: { ...rec.ownership!, lastRevalidationAt: at }, lastError: { at, code: "OWNERSHIP_REVALIDATION_FAILED", message: `ownership revalidation failed: ${result.reason}; it lapses at ${rec.ownership!.expiresAt}` } });
         await this.audit({ actor: "service:revalidation", publisherId: rec.publisherId, action: "ownership.revalidate", publicationId: rec.id, outcome: "failed", detail: { method: c.method, reason: result.reason } });
       }
@@ -849,6 +880,7 @@ export class PublicationService {
     const o: Ownership = { ...rec.ownership, status: "revoked", method: "operator", checkedAt: this.#now().toISOString(), reason };
     delete o.expiresAt;
     if (rec.resourceId) o.verificationIds = [...o.verificationIds, await this.#recordOwnership(rec, o, "failed")];
+    await this.#recordProof(rec, o, "revoked");
     await this.#save(rec, { ownership: o });
     await this.audit({ ...this.#auditBase(actor), publisherId: rec.publisherId, action: "ownership.revoke", publicationId: rec.id, outcome: "ok", detail: { reason } });
     return this.#view((await this.#load(rec.id))!);
@@ -875,6 +907,7 @@ export class PublicationService {
     if (rec.refresh.runId) return this.#view(rec);
     if (rec.source.type === "document") {
       const session = this.#session(rec, await this.#publisher(rec.publisherId));
+      await this.#ensureProof(rec);
       let r;
       try {
         r = await this.#publishing.submitDocument(session, { adapter: rec.source.adapter, body: await this.#document(rec.source.documentId), url: rec.canonicalUrl, idempotencyKey: rec.source.hash });
@@ -1032,6 +1065,7 @@ export class PublicationService {
     }
     if (purpose === "publish") {
       try {
+        await this.#ensureProof(rec);
         await this.#ledger.register(resourceId, this.#viewer(rec), rec.publisherId, `publisher:${rec.publisherId}`, `publication ${rec.id}`);
       } catch (e) {
         const message = e instanceof LedgerError && e.code === "FORBIDDEN" ? "the resource Search observed at this URL is registered by another publisher; an ownership transfer is required" : (e as Error).message;

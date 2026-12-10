@@ -1,5 +1,5 @@
 import { LedgerError, RESOURCE_TYPES, visibilityOfScope, type RelationshipKind, type ResourceLedger, type ResourceView, type Viewer } from "@appport/search-core";
-import { IndexReader, MAX_LIMIT, MAX_QUERY_CHARS, SearchError, effectiveLabels, type FederationReadPolicy, type Hit, type QueryFilters } from "./reader.js";
+import { IndexReader, MAX_LIMIT, MAX_QUERY_CHARS, SearchError, effectiveLabels, signatureOf, type FederationReadPolicy, type Hit, type QueryFilters } from "./reader.js";
 import { createHash } from "node:crypto";
 import { capabilityFacet as capabilityFacetOf, federationOrigin, nativeIdentity, type FederationOrigin, type CapabilityFacet, type NativeIdentity, type SchemaField } from "./projection.js";
 import { IndexProjector, readState, type IndexState, type StoredDoc } from "./store.js";
@@ -42,7 +42,7 @@ export interface Evidence {
 export interface SearchResult {
   /** "federated": imported from a federation peer (see `federation`); "local": recorded here. */
   origin: "local" | "federated";
-  federation?: FederationOrigin;
+  federation?: FederationOrigin & { signature?: { state: string; explanation: string } };
   id: string;
   type: string;
   title: string;
@@ -178,6 +178,13 @@ const SERVICE_TYPES = ["service", "api", "mcp_server"];
 
 const DAY_MS = 24 * 3600 * 1000;
 
+/** A federated result says how its signature reads now: separately from publisher, network and local verification. */
+function withSignature(r: SearchResult, policy: FederationReadPolicy | undefined): SearchResult {
+  if (!r.federation || !policy?.signature) return r;
+  const reading = policy.signature(r.federation.peerId, signatureOf(r.federation));
+  return { ...r, federation: { ...r.federation, signature: { state: reading.state, explanation: reading.explanation } } };
+}
+
 function toResult(hit: Hit, now: Date, staleMs: number): SearchResult {
   const d = hit.doc;
   return {
@@ -277,8 +284,27 @@ export class SearchApi {
     const peer = this.#peerStatus ? await this.#peerStatus(origin.peerId).catch(() => null) : null;
     const now = this.reader.now().toISOString();
     const pv = (prov?.value ?? {}) as Record<string, unknown>;
+    const policy = await this.#policy();
+    const reading = policy?.signature?.(origin.peerId, signatureOf(origin));
+    const sigChecks = (await this.#ledger.verifications(view.resource.id, viewer, { dimension: "provenance" }).catch(() => [])).filter((v) => v.target === "federation:signature").slice(-5);
     return {
       origin: "federated" as const,
+      signature: {
+        state: reading?.state ?? (origin.signingKid ? "unclassified" : "legacy-unsigned"),
+        ...(reading ? { explanation: reading.explanation } : {}),
+        ...(origin.signingKid ? { kid: origin.signingKid, ...(origin.signingFingerprint ? { fingerprint: origin.signingFingerprint } : {}), ...(origin.signedReceivedAt ? { receivedAt: origin.signedReceivedAt } : {}) } : {}),
+        ...(reading?.key ? { key: reading.key } : {}),
+        ...(reading?.peerTrust ? { peerTrust: reading.peerTrust } : {}),
+        evidence: sigChecks.map((v) => ({ id: v.id, checkedAt: v.checkedAt, ...(v.evidence?.digest ? { signedDigest: v.evidence.digest } : {}), kid: (v.evidence?.data as Record<string, unknown> | undefined)?.["kid"] })),
+        note: "Proves only that the originating network's key signed the record this installation received. It does not make the publisher, the resource or its claims true, safe or authorized, and it is not a ranking signal.",
+      },
+      distinctions: {
+        networkIdentity: `${origin.networkId}: the originating Search installation, identified by its signing keys, not by its URL.`,
+        publisherIdentity: "Who that network says published the resource. A peer's statement; this installation did not check it.",
+        signingKey: "The network key that signed the record. A valid signature means the network sent exactly this; nothing more.",
+        peerTrust: "This installation's operator's decision to accept that network's keys (approved fingerprints, rotations, revocations).",
+        verificationResult: "This installation's own retrieval and check of the canonical URL (localVerification). Independent of the signature.",
+      },
       publishedBy: pub
         ? { ...(pub.value as object), statedBy: origin.networkId, basis: "declared by the originating network; this installation did not verify the publisher's identity or ownership" }
         : { unknown: true },
@@ -331,7 +357,7 @@ export class SearchApi {
     const r = this.reader.search(scopeKeys, { ...request, ...(federation ? { federation } : {}) });
     const st = this.reader.status();
     return {
-      results: r.hits.map((h) => toResult(h, this.reader.now(), this.#staleMs)),
+      results: r.hits.map((h) => withSignature(toResult(h, this.reader.now(), this.#staleMs), federation)),
       total: r.total,
       ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}),
       index: { generation: st.generation, lastRefresh: st.lastRefresh },

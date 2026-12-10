@@ -7,3 +7,4 @@ export * from "./publications.js";
 export * from "./verification.js";
 export { DueWatermark, NEVER } from "./due.js";
 export * from "./federation.js";
+export * from "./identity.js";

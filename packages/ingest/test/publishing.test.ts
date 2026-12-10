@@ -64,6 +64,13 @@ async function enroll(publishing: PublishingService, name: string, visibility?: 
   return { publisher, apiKey, session: session! };
 }
 
+/** Prove control of a test origin through a real challenge against the fixture server. */
+async function prove(publishing: PublishingService, session: PublisherSession, host: string): Promise<void> {
+  const c = await publishing.requestOriginChallenge(session, `http://${host}:${port}`);
+  files.set(`${host}${CHALLENGE_PATH}`, `appport-search-verification=${c.token}\n`);
+  assert.equal((await publishing.verifyOwnership(session, c.challengeId, c.token)).outcome, "verified");
+}
+
 const agent = (host: string) => ({
   resourceType: "agent" as const,
   identifiers: [{ scheme: "a2a-agent-card" as const, value: `http://${host}:${port}/.well-known/agent-card.json` }],
@@ -98,6 +105,7 @@ test("API keys from AppPort Services authenticate publishers; issuance is author
 test("register: declared resource, interfaces and capabilities; publishing is not verification", async () => {
   const { publishing, ledger } = stack();
   const { session, publisher } = await enroll(publishing, "Example Travel");
+  await prove(publishing, session, "reg.test");
   const r = await publishing.register(session, agent("reg.test"));
   assert.equal(r.registered, true);
   assert.equal(r.capabilities.filter((c) => c.resourceId).length, 2);
@@ -120,6 +128,9 @@ test("one publisher cannot register, update, retire or verify another publisher'
   const { publishing, ledger } = stack();
   const a = await enroll(publishing, "A");
   const b = await enroll(publishing, "B");
+  // Both prove the origin (it changed hands, say): the existing registration still decides.
+  await prove(publishing, a.session, "owned.test");
+  await prove(publishing, b.session, "owned.test");
   const r = await publishing.register(a.session, agent("owned.test"));
   const before = (await ledger.history(r.resourceId, PUBLIC)).observations.length;
   await assert.rejects(publishing.register(b.session, agent("owned.test")), code("FORBIDDEN"));
@@ -145,6 +156,8 @@ test("concurrent registration of the same new resource by two publishers: exactl
     const { publishing, ledger } = stack();
     const a = await enroll(publishing, "A");
     const b = await enroll(publishing, "B");
+    await prove(publishing, a.session, `race${round}.test`);
+    await prove(publishing, b.session, `race${round}.test`);
     const results = await Promise.allSettled([publishing.register(a.session, agent(`race${round}.test`)), publishing.register(b.session, agent(`race${round}.test`))]);
     const won = results.filter((x) => x.status === "fulfilled");
     const lost = results.filter((x) => x.status === "rejected") as PromiseRejectedResult[];
@@ -174,6 +187,10 @@ test("a crawled resource can be registered; the crawler's claims are kept beside
   assert.equal(await ledger.getRegistration(crawledId!, PUBLIC), null, "crawling never registers");
 
   const { session, publisher } = await enroll(publishing, "Example Travel");
+  // Registering what the crawler found needs the same proof as registering anything new.
+  await assert.rejects(publishing.register(session, { resourceType: "agent", identifiers: [{ scheme: "a2a-agent-card", value: url }] }), code("FORBIDDEN"));
+  assert.equal(await ledger.getRegistration(crawledId!, PUBLIC), null);
+  await prove(publishing, session, "crawled.test");
   const r = await publishing.register(session, { resourceType: "agent", identifiers: [{ scheme: "a2a-agent-card", value: url }], statements: [{ predicate: "name", value: "Trip Planner (official)" }] });
   assert.equal(r.resourceId, crawledId);
   assert.equal(r.registered, true);
@@ -191,6 +208,10 @@ test("submitted documents are parsed by the crawler's adapters; invalid ones are
   const { publishing, ledger } = stack();
   const { session, publisher } = await enroll(publishing, "Example Travel");
   const url = `http://sub.test:${port}/.well-known/agent-card.json`;
+  // The library cannot take the document's URL on trust: unproven, it is refused and nothing is written.
+  await assert.rejects(publishing.submitDocument(session, { adapter: "a2a-agent-card", body: JSON.stringify(A2A_1_CARD), url }), code("FORBIDDEN"));
+  assert.equal((await ledger.listResources()).resources.length, 0);
+  await prove(publishing, session, "sub.test");
   const r = await publishing.submitDocument(session, { adapter: "a2a-agent-card", body: JSON.stringify(A2A_1_CARD), url });
   assert.equal(r.registered, true);
   assert.equal(r.capabilities.length, 2);
@@ -210,10 +231,19 @@ test("submitted documents are parsed by the crawler's adapters; invalid ones are
 test("ownership verification is opt-in, proven at the origin, and recorded as evidence", async () => {
   const { publishing, ledger } = stack();
   const { session, publisher } = await enroll(publishing, "Example Travel");
-  const r = await publishing.register(session, agent("own.test"));
   const origin = `http://own.test:${port}`;
+  // An origin challenge needs no registration; until it passes, nothing can be registered there.
+  const oc = await publishing.requestOriginChallenge(session, origin);
+  assert.equal((await publishing.verifyOwnership(session, oc.challengeId, oc.token)).outcome, "failed");
+  await assert.rejects(publishing.register(session, agent("own.test")), code("FORBIDDEN"));
+  assert.equal((await ledger.originProof(publisher.id, origin))?.status, "failed");
+  files.set(`own.test${CHALLENGE_PATH}`, `appport-search-verification=${oc.token}\n`);
+  assert.equal((await publishing.verifyOwnership(session, oc.challengeId, oc.token)).outcome, "verified");
+  files.delete(`own.test${CHALLENGE_PATH}`);
+  const r = await publishing.register(session, agent("own.test"));
   await assert.rejects(publishing.requestOwnershipChallenge(session, r.resourceId, "http://elsewhere.test"), code("INVALID_INPUT"));
 
+  // A challenge for the registered resource records ownership evidence on it.
   const c = await publishing.requestOwnershipChallenge(session, r.resourceId, origin);
   assert.equal(c.url, `${origin}${CHALLENGE_PATH}`);
   // Not served yet: a failed verification is recorded and the label is absent.
@@ -237,6 +267,7 @@ test("ownership verification is opt-in, proven at the origin, and recorded as ev
 test("an organization publisher's resources are invisible outside the organization", async () => {
   const { publishing, ledger } = stack();
   const { session } = await enroll(publishing, "Acme internal", { scope: "organization", organizationId: "acme" });
+  await prove(publishing, session, "private.test");
   const r = await publishing.register(session, agent("private.test"));
   await assert.rejects(ledger.describe(r.resourceId, PUBLIC));
   assert.ok(await ledger.describe(r.resourceId, { scopes: [{ scope: "organization", organizationId: "acme" }] }));
@@ -246,6 +277,7 @@ test("an organization publisher's resources are invisible outside the organizati
 test("an MCP tool list attaches to a known server and never creates one", async () => {
   const { publishing, ledger } = stack();
   const { session } = await enroll(publishing, "Weather Co");
+  await ledger.recordOriginProof({ publisherId: session.publisher.id, origin: "https://weather.example", status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test (an https origin the fixture server cannot serve)" });
   const endpoint = "https://weather.example/mcp";
   const tools = JSON.stringify({ tools: [{ name: "get_forecast", description: "Forecast for a city.", inputSchema: { type: "object", properties: { city: { type: "string" } } } }] });
   await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-tools", body: tools, url: endpoint }), code("NOT_FOUND"));
@@ -253,7 +285,10 @@ test("an MCP tool list attaches to a known server and never creates one", async 
   const serverJson = JSON.stringify({ name: "io.example/weather", description: "Weather tools.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] });
   // Without the document's URL, its endpoint is a declaration only: it identifies nothing.
   await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson }), code("INVALID_INPUT"));
-  // A server.json on another origin cannot claim weather.example's endpoint either.
+  // A server.json on an unproven origin is refused outright; on another proven origin it still
+  // cannot claim weather.example's endpoint.
+  await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson, url: "https://unproven.example/server.json" }), code("FORBIDDEN"));
+  await ledger.recordOriginProof({ publisherId: session.publisher.id, origin: "https://elsewhere.example", status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
   await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson, url: "https://elsewhere.example/server.json" }), code("INVALID_INPUT"));
   assert.equal((await ledger.listResources()).resources.length, 0, "nothing was written");
   const server = await publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson, url: "https://weather.example/server.json" });
@@ -268,6 +303,7 @@ test("an MCP tool list attaches to a known server and never creates one", async 
 test("a publisher's complete MCP tool list retires a tool it drops; a partial page retires nothing; listing it again reactivates it", async () => {
   const { publishing, ledger } = stack();
   const { session, publisher } = await enroll(publishing, "Weather Co");
+  await ledger.recordOriginProof({ publisherId: session.publisher.id, origin: "https://weather.example", status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test (an https origin the fixture server cannot serve)" });
   const endpoint = "https://weather.example/mcp";
   await publishing.submitDocument(session, { adapter: "mcp-server-json", body: JSON.stringify({ name: "io.example/weather", description: "Weather.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] }), url: "https://weather.example/server.json" });
   const tool = (name: string) => ({ name, description: `${name} tool.`, inputSchema: { type: "object", properties: { city: { type: "string" } } } });
@@ -296,6 +332,7 @@ test("the crawler never retires a capability a publisher registered", async () =
   const { publishing, ledger, services, retriever } = stack();
   const url = `http://registered-skills.test:${port}/.well-known/agent-card.json`;
   const { session } = await enroll(publishing, "Example Travel");
+  await prove(publishing, session, "registered-skills.test");
   await publishing.submitDocument(session, { adapter: "a2a-agent-card", body: JSON.stringify(A2A_1_CARD), url });
   const bookId = (await ledger.findByIdentifier(PUBLIC, "capability", { scheme: "capability-ref", value: `${url}#a2a-skill=book` }))!;
   assert.ok(await ledger.getRegistration(bookId, PUBLIC), "the submitted skill is registered to its publisher");
@@ -322,6 +359,7 @@ test("a submitted document cannot speak for another origin: foreign interfaces a
     { authority: { origins: ["https://example.com"] } },
   );
   const { session } = await enroll(publishing, "Mallory");
+  await prove(publishing, session, "mallory.test");
   // Mallory's card, served at her own origin, names example.com as its provider.
   const r = await publishing.submitDocument(session, { adapter: "a2a-agent-card", body: JSON.stringify(A2A_1_CARD), url: `http://mallory.test:${port}/.well-known/agent-card.json` });
   assert.equal(r.registered, true);

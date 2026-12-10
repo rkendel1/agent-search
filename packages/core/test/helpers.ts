@@ -39,3 +39,8 @@ export function agentObservation(overrides: Partial<ObservationInput> = {}): Obs
     ...overrides,
   };
 }
+
+/** Record a current origin-ownership proof, as an ownership checker would after a passed challenge. */
+export async function prove(ledger: import("../src/index.js").ResourceLedger, publisherId: string, origin = "https://travel.example.com"): Promise<void> {
+  await ledger.recordOriginProof({ publisherId, origin, status: "verified", method: "test-fixture", checkedAt: "2026-12-01T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
+}

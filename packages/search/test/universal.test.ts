@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServices } from "@appport/services";
-import { PublishingService, type PublisherSession } from "@appport/search-ingest";
+import { CHALLENGE_PATH, PublishingService, type PublisherSession } from "@appport/search-ingest";
 import { readState } from "@appport/search-index";
 import { SearchClient, SearchRuntime, SearchWorker, initDataDir, loadConfig, startHttp, type HttpServer } from "../src/index.js";
 import type { CapabilityView, DiscoverOutput, SearchResultItem } from "../src/client.js";
@@ -167,6 +167,11 @@ before(async () => {
   secrets.push(enrolled.apiKey.secret);
   publisher = (await publishing.authenticate(enrolled.apiKey.secret))!;
   assert.ok(publisher);
+  // Registering needs a current proof of the origin (the ledger's identity boundary): prove it the
+  // way a publisher does, with the well-known token served on the fixture origin.
+  const oc = await publishing.requestOriginChallenge(publisher, url(""));
+  files.set(CHALLENGE_PATH, { type: "text/plain", body: `appport-search-verification=${oc.token}\n` });
+  assert.equal((await publishing.verifyOwnership(publisher, oc.challengeId, oc.token)).outcome, "verified");
 });
 
 after(async () => {

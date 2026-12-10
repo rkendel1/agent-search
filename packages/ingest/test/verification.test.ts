@@ -378,6 +378,8 @@ test("relationships: identical contracts at two URLs are same-contract (exact); 
   assert.notEqual(id1, id2);
   const p1 = await t.ledger.createPublisher({ name: "One", visibility: { scope: "public" } });
   const p2 = await t.ledger.createPublisher({ name: "Two", visibility: { scope: "public" } });
+  await t.ledger.recordOriginProof({ publisherId: p1.id, origin: origin("one.test"), status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
+  await t.ledger.recordOriginProof({ publisherId: p2.id, origin: origin("two.test"), status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
   await t.ledger.register(id1, PUBLIC, p1.id, "test");
   await t.ledger.register(id2, PUBLIC, p2.id, "test");
   await t.verifier.enroll(id1, PUBLIC, { by: "operator:test" });
@@ -414,6 +416,7 @@ test("declared vs observed: a publisher's submitted card that differs from the l
   await t.crawl(cardUrl("decl.test"), "a2a-agent-card");
   const id = (await t.ledger.findByIdentifier(PUBLIC, "agent", { scheme: "a2a-agent-card", value: cardUrl("decl.test") }))!;
   const p = await t.ledger.createPublisher({ name: "Decl", visibility: { scope: "public" } });
+  await t.ledger.recordOriginProof({ publisherId: p.id, origin: origin("decl.test"), status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
   await t.ledger.register(id, PUBLIC, p.id, "test");
   // The publisher submitted an older card with one skill fewer.
   const submitted = { ...A2A_1_CARD, skills: A2A_1_CARD.skills.slice(0, 1) };
@@ -443,6 +446,7 @@ test("a publisher may request checks only of its own resources; a retired subjec
   const id = (await t.ledger.findByIdentifier(PUBLIC, "agent", { scheme: "a2a-agent-card", value: cardUrl("own.test") }))!;
   const owner = await t.ledger.createPublisher({ name: "Owner", visibility: { scope: "public" } });
   const other = await t.ledger.createPublisher({ name: "Other", visibility: { scope: "public" } });
+  await t.ledger.recordOriginProof({ publisherId: owner.id, origin: origin("own.test"), status: "verified", method: "test-fixture", checkedAt: new Date().toISOString(), expiresAt: "2099-01-01T00:00:00.000Z", recordedBy: "test" });
   await t.ledger.register(id, PUBLIC, owner.id, "test");
   await assert.rejects(t.verifier.request(id, PUBLIC, { requestedBy: `publisher:${other.id}`, publisherId: other.id }), /registered to it/);
   const q = await t.verifier.request(id, PUBLIC, { requestedBy: `publisher:${owner.id}`, publisherId: owner.id });

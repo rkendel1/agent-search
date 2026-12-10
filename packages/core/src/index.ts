@@ -21,6 +21,7 @@ export {
   type DuplicateCandidate,
   type LedgerErrorCode,
   type LedgerOptions,
+  type OriginProofRecord,
   type ObserveOptions,
   type ObserveResult,
   type ResourceView,

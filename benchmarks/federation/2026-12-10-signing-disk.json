@@ -1,0 +1,93 @@
+{
+  "store": "disk",
+  "node": "v24.22.3",
+  "signing": "per record, Ed25519, RFC 8785 canonical bytes, domain-prefixed",
+  "micro": {
+    "records": 2000,
+    "signPerRecordUs": 68.9,
+    "verifyPerRecordUs": 138.5,
+    "digestPerRecordUs": 24.4,
+    "page100": {
+      "signMedianMs": 5.81,
+      "bytesSigned": 106011,
+      "bytesUnsigned": 90011,
+      "overheadBytesPerRecord": 160
+    },
+    "concurrentReaders10xPage100Ms": 58.2
+  },
+  "small": {
+    "signed": {
+      "ms": 103.2,
+      "perRecordMs": 10.32,
+      "noopMedianMs": 8.6
+    },
+    "legacyUnsigned": {
+      "ms": 56.4,
+      "perRecordMs": 5.64,
+      "noopMedianMs": 6.6
+    }
+  },
+  "large": {
+    "records": 1000,
+    "syncs": 2,
+    "totalMs": 7794,
+    "perRecordMs": 7.79,
+    "maxSyncMs": 4084,
+    "rssMb": {
+      "before": 124.4,
+      "after": 342.4
+    },
+    "heapUsedMb": {
+      "before": 38.3,
+      "after": 123.9
+    }
+  },
+  "invalidUnderLoad": {
+    "records": 500,
+    "rejected": 500,
+    "applied": 0,
+    "totalMs": 793,
+    "perRecordMs": 1.59,
+    "rssMbAfter": 347.9
+  },
+  "rotationDuringSync": {
+    "linkedAutoAccepted": {
+      "totalMs": 3498,
+      "applied": 500,
+      "rejected": 0,
+      "identityRechecked": true,
+      "trust": "trusted",
+      "outcomes": [
+        "ok"
+      ],
+      "keys": [
+        "retired",
+        "trusted"
+      ]
+    },
+    "heldForApproval": {
+      "totalMs": 1382,
+      "applied": 500,
+      "rejected": 0,
+      "identityRechecked": false,
+      "trust": "trusted",
+      "outcomes": [
+        "partial:key-change-pending",
+        "failed:key-change-pending",
+        "ok"
+      ],
+      "keys": [
+        "retired",
+        "trusted"
+      ]
+    }
+  },
+  "idle": {
+    "medianMs": 0.011,
+    "maxMs": 0.09
+  },
+  "memory": {
+    "rssMb": 433.6,
+    "heapUsedMb": 211.8
+  }
+}
