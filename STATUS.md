@@ -1,7 +1,7 @@
 # Status
 
 Nothing is merged to a release, published to npm or deployed. Every slice is on a
-development branch of this repository.
+development branch of this repository. 0.1.0 is a release candidate awaiting approval to publish.
 
 | Slice | What | Branch / commit | State |
 |---|---|---|---|
@@ -15,6 +15,7 @@ development branch of this repository.
 | 8 | Independent verification and ecosystem intelligence | branch `claude/slice-8-verification` | implemented, tested; see [report](docs/architecture/0009-slice-8-verification.md) |
 | 9 | Federated search network; identity bound to retrieval authority | branch `claude/slice-9-federation` (on top of Slice 8) | implemented, tested; see [report](docs/architecture/0010-slice-9-federation.md) |
 | 10 | Federation identity, signed provenance, trust continuity; one publication identity boundary | branch `claude/slice-10-federation-identity` (on top of Slice 9) | implemented, tested; see [report](docs/architecture/0011-slice-10-federation-identity.md) |
+| RH | Release hardening for 0.1.0: process-safe key custody, security-audit fixes, startup validation, storage integrity, contract snapshot, operations tests, upgrade proofs, packaging and publish tooling | branch `claude/release-hardening` (on top of Slice 10) | release candidate, **not published**; see [report](docs/architecture/0012-release-hardening.md) |
 
 ## Slice 10 at a glance
 

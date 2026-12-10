@@ -17,14 +17,25 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the upgrade proof checks out earlier commits
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
       - run: npm ci
       - run: npx playwright-core install --with-deps chromium
-      # Every gate: typecheck and build, all tests, browser tests, contract tests, pack and install
-      # smoke test, two-installation federation. Fails the job on any failed or skipped gate.
-      - run: npm run release:check
+      # Every gate: build, all tests, browser tests, contract tests, pack and install smoke test,
+      # two-installation federation, upgrade proofs, publish dry run, audit. Fails on any failed or
+      # unaccepted skipped gate. This runner has no AuthBoundry checkout, so that one gate is
+      # accepted as skipped HERE ONLY and shown as such; docs/operations/release-checklist.md
+      # requires a full local `npm run release:check` (with AUTHBOUNDRY_CHECKOUT) on the same
+      # commit before this workflow is run.
+      - run: npm run release:check -- --skip-install --accept-skip authboundry-conformance --report release-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check
+          path: release-check.json
       - name: Publish
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -10,6 +10,7 @@ import { DestinationPolicy, Retriever, WebNetworkAdapter } from "@appport/search
 import { BRAVE_TERMS_VERSION, ProviderGateway, boundedHttp, braveProvider, type ProviderHttp, type WebSearchProvider } from "@appport/search-web";
 import { KeyManager, OPERATOR_ID, APPLICATION_ID, localPolicyAuthorizer, searchExtension } from "./authority.js";
 import type { SearchConfig } from "./config.js";
+import { checkFileStorage } from "./storage-guard.js";
 import { RateLimiter, UsageRecorder } from "./limits.js";
 import { mcpRegistryProvider, type SearchProvider } from "./providers.js";
 
@@ -118,6 +119,7 @@ export class SearchRuntime {
       this.db = createFeltDB({ namespace: config.namespace, server: { url: config.feltdb!.url, ...(config.feltdb!.token ? { token: config.feltdb!.token } : {}) } } as never);
     } else {
       // Shared access: the API, the worker and CLI commands open the same files.
+      checkFileStorage(join(config.dataDir, "feltdb"));
       this.db = createFeltDB({ namespace: config.namespace, path: join(config.dataDir, "feltdb"), access: "shared" } as never);
     }
     this.ledger = new ResourceLedger({ db: this.db as never, ...(options.now ? { now: options.now } : {}) });

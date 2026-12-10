@@ -1,0 +1,3676 @@
+{
+  "surface": {
+    "exports": {
+      "@appport/search-core": [
+        "ASSOCIATION_KINDS",
+        "InvalidIdentifierError",
+        "LABELLED_DIMENSIONS",
+        "LedgerError",
+        "NETWORKS",
+        "RESOURCE_TYPES",
+        "ResourceLedger",
+        "STRONG_SCHEMES",
+        "VERIFICATION_DIMENSIONS",
+        "VERIFICATION_LABELS",
+        "VERIFICATION_OUTCOMES",
+        "WEAK_SCHEMES",
+        "authorityKeys",
+        "identifierAuthority",
+        "identifierKey",
+        "isStrong",
+        "normalizeIdentifier",
+        "normalizeIdentifiers",
+        "normalizeUrl",
+        "publisherRef",
+        "scopeKeyOf",
+        "summarizeEvidence",
+        "visibilityOfScope",
+        "withinAuthority"
+      ],
+      "@appport/search-retrieval": [
+        "DEFAULT_LIMITS",
+        "DestinationPolicy",
+        "Retriever",
+        "WEB_ADAPTER_VERSION",
+        "WebNetworkAdapter",
+        "acceptsMediaType",
+        "bodyText",
+        "isRetryable",
+        "systemResolver"
+      ],
+      "@appport/search-web": [
+        "BRAVE_DESCRIPTOR",
+        "BRAVE_TERMS_VERSION",
+        "ProviderError",
+        "ProviderGateway",
+        "TransientCache",
+        "abortError",
+        "boundedHttp",
+        "braveProvider",
+        "canonicalUrl",
+        "duplicateRate",
+        "gradeOf",
+        "mergeSources",
+        "ndcgAt",
+        "nearKey",
+        "normalizeBraveResult",
+        "parseRetryAfter",
+        "precisionAt",
+        "rankWeb",
+        "recallAt",
+        "reciprocalRank",
+        "runBenchmark",
+        "scoreQuery",
+        "statusError",
+        "summarize",
+        "termMatch",
+        "terms",
+        "toPublicWebResult",
+        "validateCorpus",
+        "webResultId"
+      ],
+      "@appport/search-index": [
+        "COVERAGE_NOTE",
+        "DOCS",
+        "INDEX_FORMAT",
+        "IndexProjector",
+        "IndexReader",
+        "MAX_LIMIT",
+        "MAX_QUERY_CHARS",
+        "RANKING_BOUNDS",
+        "RANKING_SIGNALS",
+        "STATE",
+        "SearchApi",
+        "SearchError",
+        "assuranceOf",
+        "capabilityFacet",
+        "contractVersions",
+        "digestOf",
+        "effectiveLabels",
+        "evidenceRanking",
+        "explain",
+        "federationOrigin",
+        "nativeIdentity",
+        "outputFields",
+        "projectResource",
+        "readState",
+        "schemaFields",
+        "signatureOf",
+        "tokenize",
+        "verificationTargets",
+        "viewerForScope",
+        "viewerOf"
+      ],
+      "@appport/search-browser": [
+        "BROWSER_RUNTIME_VERSION",
+        "BrowserRuntime",
+        "DEFAULT_BROWSER_LIMITS",
+        "chromiumEngine"
+      ],
+      "@appport/search-ingest": [
+        "APPPORT_ADAPTER",
+        "APPPORT_VERIFICATION_TTL_MS",
+        "BROWSER_HTML_ADAPTER",
+        "CHALLENGE_PATH",
+        "CONSISTENCY_METHOD",
+        "DEFAULT_FEDERATION_LIMITS",
+        "DEFAULT_PEER_POLICY",
+        "DEFAULT_POLICY",
+        "DEFAULT_PUBLICATION_LIMITS",
+        "DEFAULT_VERIFICATION_LIMITS",
+        "DESCRIPTOR_METHOD",
+        "DNS_LABEL",
+        "DOCUMENT_ADAPTERS",
+        "DOCUMENT_RETIRE_PREFIX",
+        "DiscoveryService",
+        "DiscoveryWorker",
+        "DueWatermark",
+        "FEDERATION_CONSISTENCY_METHOD",
+        "FEDERATION_PROTOCOL",
+        "FEDERATION_SOURCE",
+        "FEDERATION_VERSION",
+        "FEDERATION_VERSIONS",
+        "FederationError",
+        "FederationFeed",
+        "FederationService",
+        "FileKeyCustody",
+        "HIDDEN_SIGNATURE_CLASSES",
+        "IDENTITY_DOMAIN",
+        "IDENTITY_TYPE",
+        "JOB_TYPE",
+        "KeyCustodyError",
+        "LedgerError",
+        "MCP_TOOLS_PAGE_ADAPTER",
+        "MemoryKeyCustody",
+        "NEVER",
+        "NEW_TRUST",
+        "PRODUCT_TOKEN",
+        "PROOF_VERSION",
+        "PROTOCOL_SUPPORT",
+        "PublicationError",
+        "PublicationService",
+        "PublishingError",
+        "PublishingService",
+        "RECORD_DOMAIN",
+        "ROTATION_DOMAIN",
+        "SIGNATURE_ALGORITHMS",
+        "SignatureError",
+        "VERIFIER",
+        "VerificationError",
+        "VerificationService",
+        "WELL_KNOWN_PATH",
+        "a2aAdapter",
+        "advertisedBy",
+        "apiCatalogAdapter",
+        "appportCapabilityRef",
+        "appportFromDiscovery",
+        "canonicalBytes",
+        "canonicalUrl",
+        "checkIdentityDocument",
+        "checkRecord",
+        "classifySignature",
+        "contractDiff",
+        "contractOf",
+        "discoverAppPort",
+        "endpointsOf",
+        "evaluateIdentity",
+        "fingerprintOf",
+        "generateSigningKey",
+        "htmlAdapter",
+        "isAllowed",
+        "kidOf",
+        "linkKey",
+        "llmsTxtAdapter",
+        "mcpRegistryAdapter",
+        "mcpServerJsonAdapter",
+        "mcpToolRef",
+        "mcpToolsAdapter",
+        "openApiAdapter",
+        "parseRobots",
+        "publicKeyOf",
+        "publishScopes",
+        "publisherSession",
+        "readSignature",
+        "reconcileAdvertised",
+        "recordProof",
+        "retrievedAuthority",
+        "retrieverFetch",
+        "revisionMatches",
+        "scopeKeyOf",
+        "signIdentity",
+        "signRecord",
+        "signedDigest",
+        "summarizeRun",
+        "verifiedDefinition",
+        "verifyLink",
+        "verifyRecord"
+      ],
+      "@appport/search": [
+        "APPLICATION_ID",
+        "AuthorityError",
+        "BROWSER_KEY_PERMISSIONS",
+        "ConfigError",
+        "DEFAULT_DATA_DIR",
+        "ENV",
+        "ERROR_STATUS",
+        "KeyManager",
+        "OPERATOR_ID",
+        "PERMISSIONS",
+        "PUBLISHER_KEY_PERMISSIONS",
+        "ROUTES",
+        "RateLimiter",
+        "SearchApiError",
+        "SearchClient",
+        "SearchRuntime",
+        "SearchWorker",
+        "SessionPrincipals",
+        "USAGE",
+        "UsageRecorder",
+        "VERSION",
+        "baseUrl",
+        "createPublisher",
+        "createSearchApplication",
+        "identify",
+        "initDataDir",
+        "jsonLogger",
+        "loadConfig",
+        "localPolicyAuthorizer",
+        "mcpRegistryProvider",
+        "searchExtension",
+        "startHttp"
+      ],
+      "@appport/search/client": [
+        "SearchApiError",
+        "SearchClient"
+      ],
+      "@appport/search/appport": [
+        "appportTarget",
+        "compareContract"
+      ]
+    },
+    "rest": [
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/search$",
+        "capability": "search.query"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/search$",
+        "capability": "search.query"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/retrieve$",
+        "capability": "search.retrieve"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/discover$",
+        "capability": "search.discover"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/resources\\/([^/]+)$",
+        "capability": "search.get"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/capabilities\\/([^/]+)$",
+        "capability": "search.capability"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/resources\\/([^/]+)\\/related$",
+        "capability": "search.related"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/ingest$",
+        "capability": "search.ingest"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/ingest\\/([^/]+)$",
+        "capability": "search.ingestion.status"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/browse$",
+        "capability": "search.browse"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/status$",
+        "capability": "search.status"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/verification\\/ranking$",
+        "capability": "search.verification.ranking"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/resources\\/([^/]+)\\/verification$",
+        "capability": "search.verification.get"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/resources\\/([^/]+)\\/verification\\/history$",
+        "capability": "search.verification.history"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/resources\\/([^/]+)\\/verification\\/changes$",
+        "capability": "search.verification.changes"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/resources\\/([^/]+)\\/verification\\/availability$",
+        "capability": "search.verification.availability"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/resources\\/([^/]+)\\/relationships$",
+        "capability": "search.verification.relationships"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/resources\\/([^/]+)\\/verification$",
+        "capability": "search.verification.request"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/resources\\/([^/]+)\\/verification$",
+        "capability": "search.admin.verification.request"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/rebuild$",
+        "capability": "search.rebuild"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/publisher$",
+        "capability": "search.publisher.get"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publisher\\/keys$",
+        "capability": "search.publisher.keys.create"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publisher\\/keys\\/([^/]+)\\/rotate$",
+        "capability": "search.publisher.keys.rotate"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publisher\\/keys\\/([^/]+)\\/revoke$",
+        "capability": "search.publisher.keys.revoke"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications$",
+        "capability": "search.publication.create"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/publications$",
+        "capability": "search.publication.list"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/publications\\/([^/]+)$",
+        "capability": "search.publication.get"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/preview$",
+        "capability": "search.publication.preview"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/history$",
+        "capability": "search.publication.history"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/document$",
+        "capability": "search.publication.document"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/challenges$",
+        "capability": "search.publication.challenge"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/challenges\\/([^/]+)\\/verify$",
+        "capability": "search.publication.verify"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/publish$",
+        "capability": "search.publication.publish"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/refresh$",
+        "capability": "search.publication.refresh"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/retire$",
+        "capability": "search.publication.retire"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/reactivate$",
+        "capability": "search.publication.reactivate"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/visibility$",
+        "capability": "search.publication.visibility"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/transfer$",
+        "capability": "search.publication.transfer"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/publications\\/([^/]+)\\/accept$",
+        "capability": "search.publication.accept"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/federation$",
+        "capability": "search.federation.info"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/federation\\/changes$",
+        "capability": "search.federation.changes"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/federation\\/identity$",
+        "capability": "search.federation.identity"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/federation\\/publications\\/([^/]+)$",
+        "capability": "search.federation.publication"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/admin\\/federation$",
+        "capability": "search.admin.federation.network",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/federation\\/keys$",
+        "capability": "search.admin.federation.keys.create"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/admin\\/federation\\/signing$",
+        "capability": "search.admin.federation.signing.status",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/federation\\/signing\\/rotate$",
+        "capability": "search.admin.federation.signing.rotate",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/federation\\/signing\\/retire$",
+        "capability": "search.admin.federation.signing.retire",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/federation\\/signing\\/compromise$",
+        "capability": "search.admin.federation.signing.compromise",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/federation\\/signing\\/recover$",
+        "capability": "search.admin.federation.signing.recover",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/peers\\/([^/]+)\\/trust$",
+        "capability": "search.admin.peers.trust",
+        "operatorPage": true
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/admin\\/peers$",
+        "capability": "search.admin.peers.list",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/peers$",
+        "capability": "search.admin.peers.add",
+        "operatorPage": true
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/admin\\/peers\\/([^/]+)$",
+        "capability": "search.admin.peers.get",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/peers\\/([^/]+)$",
+        "capability": "search.admin.peers.update",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/peers\\/([^/]+)\\/sync$",
+        "capability": "search.admin.peers.sync",
+        "operatorPage": true
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/admin\\/peers\\/([^/]+)\\/syncs$",
+        "capability": "search.admin.peers.syncs",
+        "operatorPage": true
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/admin\\/peers\\/([^/]+)\\/imports$",
+        "capability": "search.admin.peers.imports",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/peers\\/([^/]+)\\/remove$",
+        "capability": "search.admin.peers.remove",
+        "operatorPage": true
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/admin\\/imports$",
+        "capability": "search.admin.peers.imports",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/imports\\/([^/]+)\\/review$",
+        "capability": "search.admin.imports.review",
+        "operatorPage": true
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/publishers$",
+        "capability": "search.admin.publishers.create"
+      },
+      {
+        "method": "GET",
+        "path": "^\\/v1\\/admin\\/publications$",
+        "capability": "search.admin.publishers.list"
+      },
+      {
+        "method": "POST",
+        "path": "^\\/v1\\/admin\\/publications\\/([^/]+)$",
+        "capability": "search.admin.publication"
+      }
+    ],
+    "capabilities": [
+      {
+        "name": "appport.manifest",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [],
+        "authorizationContract": {
+          "required": false,
+          "public": true
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:bf357a32f8dd0220",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [],
+            "authorizationContract": {
+              "required": false,
+              "public": true
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:bf357a32f8dd0220"
+          }
+        ]
+      },
+      {
+        "name": "appport.ping",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [],
+        "authorizationContract": {
+          "required": false,
+          "public": true
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:c668db637bd0067c",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [],
+            "authorizationContract": {
+              "required": false,
+              "public": true
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:c668db637bd0067c"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.federation.keys.create",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:21b7a8e7efd2873b",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:21b7a8e7efd2873b",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.federation.network",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.federation.signing.compromise",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:74308059927cb5f7",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:74308059927cb5f7",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.federation.signing.recover",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:cfe171992e3fc382",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:cfe171992e3fc382",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.federation.signing.retire",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:2ed57865e4fbd6d0",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:2ed57865e4fbd6d0",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.federation.signing.rotate",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:c4cf420a267955ab",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:c4cf420a267955ab",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.federation.signing.status",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.imports.review",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:44f3f433dcbc19b7",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:44f3f433dcbc19b7",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.add",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:373c947e0476e6bd",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:373c947e0476e6bd",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.get",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:fb527eb576e6a6d2",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:fb527eb576e6a6d2",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.imports",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:ceae8809262d40b0",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:ceae8809262d40b0",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.list",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.remove",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:bac48d23a1ae2d83",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:bac48d23a1ae2d83",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.sync",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:fb527eb576e6a6d2",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:fb527eb576e6a6d2",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.syncs",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:111ab97158e6814f",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:111ab97158e6814f",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.trust",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:5f5d48c7a8b9ad5e",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:5f5d48c7a8b9ad5e",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.peers.update",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:165f224ac4a397e8",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:165f224ac4a397e8",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.publication",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:e626968ef6fb0b60",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:e626968ef6fb0b60",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.publishers.create",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:30ad633a43da1681",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:30ad633a43da1681",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.publishers.list",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.admin.verification.request",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:1c32054e31014015",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:1c32054e31014015",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.capability",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:02ce7a223f72bf8d",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:02ce7a223f72bf8d",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.discover",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:aee3f40cfd742674",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:aee3f40cfd742674",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.federation.changes",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.federate"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.federate"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:e622588e913c16ca",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.federate"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.federate"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:e622588e913c16ca",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.federation.identity",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.federate"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.federate"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.federate"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.federate"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.federation.info",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.federate"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.federate"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.federate"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.federate"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.federation.publication",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.federate"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.federate"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.federate"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.federate"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.get",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:de2f7e460673f277",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:de2f7e460673f277",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.ingest",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.ingest"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.ingest"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:eb3dedd528a6faee",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.ingest"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.ingest"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:eb3dedd528a6faee",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.ingestion.status",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.ingest"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.ingest"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:ebb36ecd8b06ec60",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.ingest"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.ingest"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:ebb36ecd8b06ec60",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.accept",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.challenge",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:148760829fdb747c",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:148760829fdb747c",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.create",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:73220e7b027bfb6c",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:73220e7b027bfb6c",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.document",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:72a5630b83f2c44d",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:72a5630b83f2c44d",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.get",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.history",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.list",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.preview",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.publish",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.reactivate",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:a21a5a5f4b5352bb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:a21a5a5f4b5352bb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.refresh",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.retire",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:a21a5a5f4b5352bb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:a21a5a5f4b5352bb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.transfer",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:499ba40dc115f4f5",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:499ba40dc115f4f5",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.verify",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:6d1ae4519da5a210",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:6d1ae4519da5a210",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publication.visibility",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:093b2909bee410ba",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:093b2909bee410ba",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publisher.get",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publisher.keys.create",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:21b7a8e7efd2873b",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:21b7a8e7efd2873b",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publisher.keys.revoke",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.publisher.keys.rotate",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:9f23bf27121614cb",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:9f23bf27121614cb",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.query",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:e2f6a97e023bfd40",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:e2f6a97e023bfd40",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.rebuild",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.related",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:e1baec48b2e882f1",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:e1baec48b2e882f1",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.retrieve",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.browse"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.browse"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:e5d7da459af073f0",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.browse"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.browse"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:e5d7da459af073f0",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.status",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.admin"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.admin"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.admin"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.admin"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.verification.availability",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:958ff6b44af6c4b7",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:958ff6b44af6c4b7",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.verification.changes",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:de2f7e460673f277",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:de2f7e460673f277",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.verification.get",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:de2f7e460673f277",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:de2f7e460673f277",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.verification.history",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:93ebd4f9a9b91a22",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:93ebd4f9a9b91a22",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.verification.ranking",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:99334726611ccf58",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:99334726611ccf58",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.verification.relationships",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.read"
+        ],
+        "effect": "observation",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.read"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:de2f7e460673f277",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.read"
+            ],
+            "effect": "observation",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.read"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:de2f7e460673f277",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      },
+      {
+        "name": "search.verification.request",
+        "versions": [
+          1
+        ],
+        "latestVersion": 1,
+        "kind": "request",
+        "authorization": [
+          "search.publish"
+        ],
+        "effect": "consequential",
+        "authorizationContract": {
+          "required": true,
+          "scopes": [
+            "search.publish"
+          ]
+        },
+        "authorizationVersion": 1,
+        "idempotency": "unsupported",
+        "concurrency": {
+          "mode": "parallel"
+        },
+        "inputSchema": "sha256:1c32054e31014015",
+        "outputSchema": "sha256:a2c799262a3ce3c1",
+        "definitions": [
+          {
+            "version": 1,
+            "kind": "request",
+            "authorization": [
+              "search.publish"
+            ],
+            "effect": "consequential",
+            "authorizationContract": {
+              "required": true,
+              "scopes": [
+                "search.publish"
+              ]
+            },
+            "authorizationVersion": 1,
+            "idempotency": "unsupported",
+            "concurrency": {
+              "mode": "parallel"
+            },
+            "inputSchema": "sha256:1c32054e31014015",
+            "outputSchema": "sha256:a2c799262a3ce3c1"
+          }
+        ]
+      }
+    ],
+    "cli": {
+      "commands": [
+        "help",
+        "version",
+        "init",
+        "key create",
+        "key list",
+        "key revoke",
+        "key rotate",
+        "publisher create",
+        "publisher list",
+        "publication suspend|unsuspend|revoke-ownership",
+        "publish",
+        "publish status",
+        "publish update",
+        "publish refresh|retire|reactivate|history",
+        "publish keys",
+        "publish verify",
+        "publish verification",
+        "federation info",
+        "federation identity",
+        "federation key",
+        "federation reset-feed",
+        "peer add",
+        "peer trust",
+        "peer policy",
+        "peer list",
+        "peer enable|disable",
+        "peer sync",
+        "peer imports",
+        "peer review",
+        "peer remove",
+        "start",
+        "worker",
+        "ingest",
+        "rebuild",
+        "verify",
+        "status",
+        "snippet"
+      ],
+      "help": "appport-search: run and manage a standalone AppPort Search service\n\nUsage: appport-search <command> [options]\n\nSetup\n  help, --help              This text (works before init)\n  version, --version        The installed version\n  init                      Create the data directory, config and verifier key; build the empty index;\n                            create a server key and a browser key for the built-in UI.\n      --port <n>            Port to record in config.json (default 8787)\n      --host <addr>         Interface to listen on (default 127.0.0.1)\n      --browser             Enable the browser runtime (search.browse)\n      --no-key              Do not create keys\n\nKeys (the secret is printed once and never stored)\n  key create --name <name> [--owner <who>] [--permissions <p,...>] [--scope <s>]... [--origin <o>]... [--rpm <n>] [--json]\n                            permissions: search.read, search.web, search.ingest, search.browse, search.admin, search.publish, search.federate (default search.read)\n                            --origin makes a browser key (search.read, and search.web if granted)\n  key list [--json]\n  key revoke <id>\n  key rotate <id> [--json]\n\nPublishers (operator, on this data directory)\n  publisher create --name <name> [--kind individual|organization] [--org <id>] [--scope public|org:<id>] [--contact <c>] [--json]\n                            a publisher identity and its key (search.read + search.publish), secret shown once\n  publisher list [--json]   publishers and their publications\n  publication suspend|unsuspend|revoke-ownership <publication-id> --reason <text>\n\nPublish (as a publisher, against a running service: APPPORT_SEARCH_API_KEY = a publisher key)\n  publish <url> [--protocol appport|a2a|mcp|openapi|web] [--document <file>] [--tools <file>]\n                [--scope <s>] [--method http|dns] [--wait <seconds>] [--url <base>]\n                            draft -> preview -> ownership challenge -> verify -> publish. Idempotent:\n                            run it again after placing the challenge file or DNS record.\n  publish status [<publication-id>] [--json]\n  publish update <publication-id> --document <file> | --tools <file>\n  publish refresh|retire|reactivate|history <publication-id> [--reason <text>]\n  publish keys | publish keys rotate|revoke <key-id>\n  publish verify <publication-id|resource-id> [--reason <text>]    ask Search to check it now\n  publish verification <id> [history|changes|availability|relationships] [--json]\n\nFederation (operator; exchanges discovery with explicitly registered peers, never authority)\n  federation info [--json]  This installation's network id and name: give the id to a peer's operator\n  federation identity [--json]   signing identity: keys, status, custody, key history (never private keys)\n  federation key rotate     planned rotation: new key linked from the current one; the old key is retired\n  federation key retire --kid <kid>\n  federation key compromise --kid <kid> --confirm [--reason <text>]\n                            emergency: a compromised current key is replaced by an UNLINKED key;\n                            every peer must approve the new fingerprint out of band\n  federation key recover --confirm [--reason <text>]\n                            the current private key is lost: unlinked replacement, peers re-approve\n  federation key create --name <peer> [--json]\n                            A key for a peer installation: search.federate only, public scope. Shown once.\n  federation reset-feed     Start a new feed epoch (after a restore): peers' cursors expire and they re-read\n  peer add --name <n> --url <peer-base-url> --network-id <net_...> [--credential-env <VAR>]\n           [--new ignore|review|automatic] [--updates review|automatic] [--visible true|false]\n           [--require-verification true|false] [--interval <minutes>] [--enable] [--json]\n                            Added disabled and least permissive unless told otherwise. The key for the\n                            peer is read from the environment variable named by --credential-env.\n  peer add ... --fingerprint sha256:<hex>   pin the peer's signing key fingerprint, obtained out of band\n                            (without it the peer stays trust-pending until approved)\n  peer trust <peer-id> approve --fingerprint <fp> | reject | suspend | resume | revoke\n                            | compromise --kid <kid> [--since <time>]\n                            a signature proves which network signed, never that a record is true or safe\n  peer policy <peer-id> --legacy refuse|quarantine|permit   unsigned (protocol v1) records; default refuse\n  peer policy <peer-id> --linked-rotations true|false       accept key rotations linked by a trusted key\n  peer list [--json] | peer show <peer-id> [--json]\n  peer enable|disable <peer-id>\n  peer policy <peer-id> [--new ...] [--updates ...] [--visible ...] [--require-verification ...]\n  peer sync <peer-id> [--json]    sync now (bounded); peer syncs <peer-id> [--json]: history\n  peer imports [<peer-id>] [--status applied|pending-review|ignored|rejected] [--json]\n  peer review <import-id> approve|reject [--reason <text>]\n  peer remove <peer-id> [--reason <text>]   keeps history and provenance; withholds its imports\n\nRun\n  start [--no-worker] [--port <n>] [--host <addr>]   HTTP API (+ worker unless --no-worker)\n  worker                    Worker only: discovery jobs, index projection, rebuilds\n\nOperate (as the operator; no key needed)\n  ingest <origin-url>... [--registry <name>] [--scope <s>] [--wait <seconds>]\n  rebuild                   Rebuild the index from the ledger\n  verify <resource-id> [status|history|changes|availability|relationships|request] [--json]\n                            Independent verification: read results, or queue a check now (request)\n  status [--json]\n  snippet                   Print the UI embed snippet\n\nCapabilities and AppPort (with a key; Search finds and describes, it never invokes or authorizes)\n  Find:     POST /v1/discover {\"intent\":\"Create and send an invoice\",\"types\":[\"capability\"]}\n            each result says why it matched (name, description, schema, related) and what was checked\n  Inspect:  GET  /v1/capabilities/<id>   contract, stated requirements, evidence, history, next steps\n  Use:      in your code, with AppPort: @appport/client discovers the application, the application's\n            authority grants, your code calls. A Search key is not a credential for any application.\n  Develop:  APPPORT_SEARCH_DEV_LOOPBACK_PORTS=<port,...> lets Search read AppPort apps on this machine: it adds\n            those ports and makes loopback (127.0.0.1, ::1) reachable on them and on 80/443.\n            Local development only; never set it on a shared or production server.\n  Guide:    docs/guides/appport-adoption.md; runnable: node examples/appport-adoption/walkthrough.mjs\n\nGlobal\n  --data-dir <dir>          Data directory (default ./.appport-search, or APPPORT_SEARCH_DATA_DIR)\n  -h, --help\n\nEnvironment: APPPORT_SEARCH_DATA_DIR, APPPORT_SEARCH_HOST, APPPORT_SEARCH_PORT, APPPORT_SEARCH_PUBLIC_URL, APPPORT_SEARCH_STORAGE, APPPORT_SEARCH_FELTDB_URL, APPPORT_SEARCH_FELTDB_TOKEN, APPPORT_SEARCH_VERIFIER_KEY, APPPORT_SEARCH_BROWSER, APPPORT_SEARCH_BROWSER_INTERACTION, APPPORT_SEARCH_BROWSER_CONCURRENCY, APPPORT_SEARCH_WORKER_CONCURRENCY, APPPORT_SEARCH_LOG, APPPORT_SEARCH_DEV_LOOPBACK_PORTS, APPPORT_SEARCH_DNS_SERVERS, APPPORT_SEARCH_WEB_PROVIDER, APPPORT_SEARCH_WEB_TERMS_ACK, APPPORT_SEARCH_BRAVE_API_KEY, APPPORT_SEARCH_WEB_BASE_URL, APPPORT_SEARCH_FEDERATION_KEY_FILE, APPPORT_SEARCH_NETWORK_NAME, APPPORT_SEARCH_API_KEY\n"
+    },
+    "env": [
+      "APPPORT_SEARCH_API_KEY",
+      "APPPORT_SEARCH_BRAVE_API_KEY",
+      "APPPORT_SEARCH_BROWSER",
+      "APPPORT_SEARCH_BROWSER_CONCURRENCY",
+      "APPPORT_SEARCH_BROWSER_INTERACTION",
+      "APPPORT_SEARCH_DATA_DIR",
+      "APPPORT_SEARCH_DEV_LOOPBACK_PORTS",
+      "APPPORT_SEARCH_DNS_SERVERS",
+      "APPPORT_SEARCH_FEDERATION_KEY_FILE",
+      "APPPORT_SEARCH_FELTDB_TOKEN",
+      "APPPORT_SEARCH_FELTDB_URL",
+      "APPPORT_SEARCH_HOST",
+      "APPPORT_SEARCH_LOG",
+      "APPPORT_SEARCH_NETWORK_NAME",
+      "APPPORT_SEARCH_PORT",
+      "APPPORT_SEARCH_PUBLIC_URL",
+      "APPPORT_SEARCH_STORAGE",
+      "APPPORT_SEARCH_VERIFIER_KEY",
+      "APPPORT_SEARCH_WEB_BASE_URL",
+      "APPPORT_SEARCH_WEB_PROVIDER",
+      "APPPORT_SEARCH_WEB_TERMS_ACK",
+      "APPPORT_SEARCH_WORKER_CONCURRENCY"
+    ]
+  },
+  "federationVectors": {
+    "publicKey": "eyH6ODlZsuFG13jP3G_aPaYprUfHSFIZuRpBhZ3OPvw",
+    "kid": "ed25519:747c614e3f443a0a",
+    "fingerprint": "sha256:747c614e3f443a0af75f1607eb863a09c752f1db6f9b3bd5b45bf8289004bcea",
+    "canonicalSample": "YXBwcG9ydC1zZWFyY2gvdGVzdAp7ImEiOlt0cnVlLG51bGwsIngiXSwiYiI6MSwiw6kiOjAuMX0=",
+    "signedDigest": "sha256:cbe75ec7109ac9c830c0540cca8380738546e2f35060af2f9a2c819294fe5beb",
+    "sig": "9abe5B6ANeTlEgKGbq-w8CdzOyQEVyub4emi4nNEXp90I2bT8BAZcUYFFDuRxwh5N8u8zBlj0sGf6Tbp9lVLAQ",
+    "proof": {
+      "v": 1,
+      "alg": "Ed25519",
+      "kid": "ed25519:747c614e3f443a0a"
+    }
+  }
+}

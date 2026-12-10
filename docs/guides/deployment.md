@@ -1,5 +1,10 @@
 # Deploying AppPort Search
 
+Operations reference: [configuration inventory and validation](../operations/configuration.md),
+[network identity and signing keys](../operations/keys-and-identity.md),
+[backup and restore](../operations/backup-restore.md), [upgrade](../operations/upgrade.md),
+[compatibility](../operations/compatibility.md).
+
 ## Shape
 
 Search has one API process role and one worker role. Both run from the same binary and share one storage.
@@ -102,7 +107,7 @@ Behaviour:
 | `memory` | **no**: everything is lost on exit, and the process logs a warning at startup | no | Tests and demos only |
 | `remote` | as durable as the FeltDB server | yes, across hosts | **Implemented, not tested.** No FeltDB server was available. Verify before relying on it. |
 
-The ledger is the authoritative state. The index is a projection of the ledger and can always be rebuilt from it. Back up the data directory, or the FeltDB server, with the processes stopped or using FeltDB's own backup facility. The index does not need to be backed up.
+The ledger is the authoritative state. The index is a projection of the ledger and can always be rebuilt from it. Back up the data directory, or the FeltDB server, with the processes stopped or using FeltDB's own backup facility. The index does not need to be backed up. See [backup and restore](../operations/backup-restore.md). The key file and `secrets.json` are secrets, and belong in the backup.
 
 ## Health
 
@@ -115,7 +120,14 @@ The ledger is the authoritative state. The index is a projection of the ledger a
 - **Discovery tasks** are idempotent jobs with bounded attempts and backoff. When attempts are exhausted, a task becomes a dead letter, recorded and visible in run status. Leases are renewed every 10 s while a task runs. A worker that dies mid-task loses its lease, and another worker picks the task up.
 - **Index projection** is incremental from the ledger's change journal, using a cursor. A crash between steps replays changes, and replay is idempotent.
 - **Rebuilds** build a new generation beside the active one and switch atomically. A failed or abandoned rebuild drops its own generation, and the active generation keeps serving.
-- **Shutdown**: on SIGTERM, the API stops accepting requests and in-flight tasks finish. The process exits 0, and the tests check this.
+- **Shutdown**: on SIGTERM:
+  - the API stops accepting requests;
+  - in-flight tasks get up to 20 s to finish; any still running stay leased and are retried
+    after a restart;
+  - the process exits 0.
+
+  A shutdown that cannot complete in 30 s exits 1. Tested with a retrieval in flight
+  (`operations.test.ts`).
 
 ## Verification and scheduling
 
@@ -135,6 +147,8 @@ The ledger is the authoritative state. The index is a projection of the ledger a
   published description URLs only (the same egress as discovery).
 
 ## Upgrades
+
+Full procedure, tested paths and rollback: [upgrade](../operations/upgrade.md). Back up first.
 
 1. Stop workers, then API processes. Or roll them, because both tolerate a missing peer.
 2. Install the new version and start it.

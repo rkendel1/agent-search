@@ -84,7 +84,14 @@ export interface FederationLimits {
   maxPageSize: number;
   /** Bytes of one exported record (claims are trimmed to fit) and of one page read from a peer. */
   maxRecordBytes: number;
+  /** Largest page response read from a peer. Retrieval's own ceiling (2 MiB) caps it. */
   maxPageBytes: number;
+  /**
+   * Serving side: a page stops before its signed records exceed this many bytes (at least one
+   * record is always served). With records of at most maxRecordBytes, every page stays well under
+   * a receiver's maxPageBytes, so large records can never wedge a peer's sync on one page.
+   */
+  servePageBytes: number;
   maxCapabilities: number;
   maxClaims: number;
   maxClaimBytes: number;
@@ -106,7 +113,8 @@ export const DEFAULT_FEDERATION_LIMITS: FederationLimits = {
   pageSize: 50,
   maxPageSize: 100,
   maxRecordBytes: 256 * 1024,
-  maxPageBytes: 8 * 1024 * 1024,
+  maxPageBytes: 2 * 1024 * 1024,
+  servePageBytes: 1024 * 1024,
   maxCapabilities: 200,
   maxClaims: 100,
   maxClaimBytes: 16 * 1024,
@@ -632,12 +640,22 @@ export class FederationFeed {
       limit: limit + 1,
     } as never)) as unknown as { records: FeedEntry[] };
     const entries = page.records.filter((e) => e.exported).slice(0, limit + 1);
-    const hasMore = entries.length > limit;
+    let hasMore = entries.length > limit;
     const records: FederationRecord[] = [];
     let last = after;
+    let bytes = 0;
     for (const e of entries.slice(0, limit)) {
       const r = await this.#record(e.id, e.seq, n);
-      if (r) records.push(signRecord(r as unknown as Record<string, unknown>, signer.kid, signer.privateKey) as unknown as FederationRecord);
+      if (r) {
+        const signed = signRecord(r as unknown as Record<string, unknown>, signer.kid, signer.privateKey) as unknown as FederationRecord;
+        const size = Buffer.byteLength(JSON.stringify(signed));
+        if (records.length > 0 && bytes + size > this.limits.servePageBytes) {
+          hasMore = true; // the rest follows on the next page; the cursor stops before this record
+          break;
+        }
+        bytes += size;
+        records.push(signed);
+      }
       last = e.seq;
     }
     return { protocol: FEDERATION_PROTOCOL, version: FEDERATION_VERSION, network: { id: n.networkId, name: n.name }, epoch: n.epoch, records, cursor: encodeCursor(n.epoch, last), hasMore, servedAt: this.#now().toISOString() };

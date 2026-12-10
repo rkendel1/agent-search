@@ -66,6 +66,24 @@ Tests:
 | S15 | One publication identity boundary in the ledger. REST, AppPort, CLI, library services, the ledger API, crawl and federation imports are refused identically without a current origin proof. Federation-only resources can never be registered. | `ResourceLedger.#registrationAuthority`, `#mayAcquire` | boundary (all three tests); core "identity boundary…" |
 | S16 | Nothing is invoked: signed or not, discovery never becomes execution. | no invocation path | e2e-id 20-21 |
 
+## Release-hardening invariants (0.1.0)
+
+Each has a regression test in `packages/ingest/test/federation-audit.test.ts` or
+`packages/search/test/operator-page-marker.test.ts` that fails on the pre-fix code.
+
+| # | Invariant | Where | Test |
+|---|---|---|---|
+| S17 | A peer's records cannot retract or overwrite the receiver's own `federation.*` statements (provenance, publisher, remote verification). | `#apply` (`priorClaims` filtered by `NOT_EXPORTED`) | audit 1 |
+| S18 | A record older than an applied withdrawal never re-activates the publication, under any update policy. | `#receive` (`replayed-or-stale` against the tombstone's `updatedAt`) | audit 2 |
+| S19 | Once any key of a peer is trusted, an unsigned answer is a downgrade, even before a signed record was applied. | `#trustGate` | audit 3 |
+| S20 | `legacyUnsigned: quarantine` holds every unsigned record for review, whatever the update policy. | `#receive` | audit 4; signing "legacy…" |
+| S21 | Re-adding a peer never re-trusts a key this installation no longer trusts. | `#readd` | audit 5 |
+| S22 | Every write of the network record is conditional, so key changes cannot be lost to a concurrent rename, epoch reset or dirty marker. | `#updateNetwork` | audit 6 |
+| S23 | Public federation endpoints reveal no custody detail (paths, configuration). | `info()` | audit 7 |
+| S24 | The operator-page marker is a per-process server secret, set only for matched REST routes. A client cannot assert it on any binding. | `http.ts` `operatorPageToken` | audit 8 |
+| S25 | A served page is bounded by bytes as well as by count, so valid records can never exceed a receiver's response ceiling and wedge its sync. | `changes()` (`servePageBytes`) | audit 9 |
+| S26 | Key custody is bound to one network. A foreign, mismatched, exposed or unreadable key file stops `start` and `worker`, and nothing regenerates a key. | `FileKeyCustody.claim`, `signingState` | key-custody; shared-identity (real processes) |
+
 ## Not covered
 
 - **Multi-hop provenance.** A record relayed through a third network is out of scope (Slice 11).

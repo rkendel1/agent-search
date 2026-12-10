@@ -9,6 +9,8 @@ import { SearchRuntime, SearchWorker } from "./runtime.js";
 import { mcpRegistryProvider } from "./providers.js";
 import { summarizeRun, type Seed } from "@appport/search-ingest";
 import { visibilityOfScope } from "@appport/search-core";
+
+const SHUTDOWN_TIMEOUT_MS = 30_000; // above the worker's own 20 s drain
 import { readState } from "@appport/search-index";
 
 const HELP = `appport-search: run and manage a standalone AppPort Search service
@@ -413,6 +415,10 @@ export async function main(argv: string[]): Promise<number> {
   if (command === "federation" || command === "peer") return federationCommand(command, positionals.slice(1), values, config);
 
   if (command === "start" || command === "worker") {
+    if (command === "worker" && config.storage === "memory") {
+      err("refusing to start a separate worker with in-memory storage: it would see none of the server's data. Use file storage, or run the worker inside `start`.");
+      return 1;
+    }
     const rt = await SearchRuntime.open(config);
     // Fail closed before serving anything: a key file that belongs to another network, holds a
     // different key than the identity names, or cannot be read safely is a configuration or
@@ -441,6 +447,12 @@ export async function main(argv: string[]): Promise<number> {
         if (stopping) return;
         stopping = true;
         rt.log("shutdown", { signal });
+        // Bounded: in-flight work is durable (jobs are leased and re-run after a restart), so a
+        // shutdown that cannot finish in time exits non-zero rather than hanging the supervisor.
+        setTimeout(() => {
+          err(`shutdown did not finish within ${SHUTDOWN_TIMEOUT_MS / 1000}s; exiting. Leased work is retried after restart.`);
+          process.exit(1);
+        }, SHUTDOWN_TIMEOUT_MS).unref();
         void (async () => {
           await http?.close().catch(() => {});
           await worker?.stop().catch(() => {});

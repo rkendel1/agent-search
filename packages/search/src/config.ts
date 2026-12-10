@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { join, resolve } from "node:path";
 
 /**
@@ -163,17 +164,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: { da
       throw new ConfigError(`${configPath(dataDir)} is not valid JSON: ${(error as Error).message}`);
     }
   }
+  validateFileConfig(file, configPath(dataDir));
   let verifierKey = env[ENV.verifierKey];
-  if (!verifierKey && existsSync(secretsPath(dataDir))) {
-    verifierKey = (JSON.parse(readFileSync(secretsPath(dataDir), "utf8")) as { verifierKey?: string }).verifierKey;
-  }
+  if (!verifierKey && existsSync(secretsPath(dataDir))) verifierKey = readVerifierKey(secretsPath(dataDir));
   const storage = (env[ENV.storage] ?? file.storage ?? DEFAULTS.storage) as StorageMode;
   if (!["file", "memory", "remote"].includes(storage)) throw new ConfigError(`${ENV.storage} must be file, memory or remote`);
   const feltdbUrl = env[ENV.feltdbUrl] ?? file.feltdb?.url;
   if (storage === "remote" && !feltdbUrl) throw new ConfigError(`remote storage needs ${ENV.feltdbUrl}`);
   const log = (env[ENV.log] ?? file.log ?? DEFAULTS.log) as SearchConfig["log"];
   if (!["debug", "info", "silent"].includes(log)) throw new ConfigError(`${ENV.log} must be debug, info or silent`);
-  return {
+  const config: SearchConfig = {
     dataDir,
     host: env[ENV.host] ?? file.host ?? DEFAULTS.host,
     port: int(env[ENV.port], ENV.port, 0, 65535) ?? file.port ?? DEFAULTS.port,
@@ -195,11 +195,136 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: { da
       pollMs: file.worker?.pollMs ?? DEFAULTS.worker.pollMs,
     },
     devLoopbackPorts: loopbackPorts(env[ENV.devLoopbackPorts]),
-    dnsServers: (env[ENV.dnsServers] ?? "").split(",").map((x) => x.trim()).filter(Boolean),
+    dnsServers: dnsServers(env[ENV.dnsServers]),
     limits: { ...DEFAULTS.limits, ...file.limits },
     log,
     web: webConfig(env, file),
   };
+  checkConsistency(config);
+  return config;
+}
+
+/**
+ * Every key config.json may hold, with its type and range. Unknown keys are refused: a typo
+ * ("limit" for "limits", "workers" for "worker") would otherwise be ignored and the default used.
+ */
+type Rule = { t: "string" | "boolean" | "url"; enum?: readonly string[] } | { t: "int" | "number"; min: number; max: number } | { t: "object"; keys: Record<string, Rule> };
+const FILE_SCHEMA: Record<string, Rule> = {
+  host: { t: "string" },
+  port: { t: "int", min: 0, max: 65535 },
+  publicUrl: { t: "url" },
+  storage: { t: "string", enum: ["file", "memory", "remote"] },
+  feltdb: { t: "object", keys: { url: { t: "url" } } },
+  namespace: { t: "string" },
+  tenant: { t: "string" },
+  federationKeyFile: { t: "string" },
+  networkName: { t: "string" },
+  log: { t: "string", enum: ["debug", "info", "silent"] },
+  browser: { t: "object", keys: { enabled: { t: "boolean" }, interaction: { t: "boolean" }, concurrency: { t: "int", min: 1, max: 16 } } },
+  worker: { t: "object", keys: { concurrency: { t: "int", min: 1, max: 64 }, pollMs: { t: "int", min: 50, max: 60_000 } } },
+  limits: {
+    t: "object",
+    keys: {
+      requestsPerMinute: { t: "int", min: 1, max: 100_000 },
+      ingestRunsPerHour: { t: "int", min: 0, max: 100_000 },
+      ingestMaxRequests: { t: "int", min: 1, max: 1000 },
+      browsePerHour: { t: "int", min: 0, max: 100_000 },
+      webQueriesPerHour: { t: "int", min: 0, max: 100_000 },
+      retrievePerHour: { t: "int", min: 0, max: 100_000 },
+      maxBodyBytes: { t: "int", min: 1024, max: 16 * 1024 * 1024 },
+    },
+  },
+  web: {
+    t: "object",
+    keys: {
+      provider: { t: "string", enum: ["brave"] },
+      termsAcknowledged: { t: "string" },
+      baseUrl: { t: "url" },
+      timeoutMs: { t: "int", min: 100, max: 120_000 },
+      ratePerSecond: { t: "number", min: 0.01, max: 100 },
+      concurrency: { t: "int", min: 1, max: 64 },
+      priceUsdPerRequest: { t: "number", min: 0, max: 100 },
+    },
+  },
+};
+const SECRET_KEYS = /^(apiKey|token|verifierKey|password|secret)$/i;
+
+export function validateFileConfig(file: unknown, where = "config.json"): void {
+  if (!file || typeof file !== "object" || Array.isArray(file)) throw new ConfigError(`${where} must hold a JSON object`);
+  const walk = (obj: Record<string, unknown>, schema: Record<string, Rule>, path: string) => {
+    for (const [k, v] of Object.entries(obj)) {
+      const name = path ? `${path}.${k}` : k;
+      if (SECRET_KEYS.test(k)) throw new ConfigError(`${where}: ${name} is a credential; config.json must not hold secrets (set it in the environment)`);
+      const rule = schema[k];
+      if (!rule) throw new ConfigError(`${where}: unknown setting ${name} (known: ${Object.keys(schema).join(", ")})`);
+      const bad = (what: string) => new ConfigError(`${where}: ${name} must be ${what}`);
+      if (rule.t === "object") {
+        if (!v || typeof v !== "object" || Array.isArray(v)) throw bad("an object");
+        walk(v as Record<string, unknown>, rule.keys, name);
+      } else if (rule.t === "int" || rule.t === "number") {
+        if (typeof v !== "number" || !Number.isFinite(v) || (rule.t === "int" && !Number.isInteger(v)) || v < rule.min || v > rule.max) throw bad(`${rule.t === "int" ? "an integer" : "a number"} from ${rule.min} to ${rule.max}`);
+      } else if (rule.t === "boolean") {
+        if (typeof v !== "boolean") throw bad("true or false");
+      } else {
+        if (typeof v !== "string" || v === "") throw bad("a non-empty string");
+        if (rule.t === "string" && rule.enum && !rule.enum.includes(v)) throw bad(`one of ${rule.enum.join(", ")}`);
+        if (rule.t === "url") checkUrl(v, name, where);
+      }
+    }
+  };
+  walk(file as Record<string, unknown>, FILE_SCHEMA, "");
+}
+
+function checkUrl(v: string, name: string, where: string): void {
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new ConfigError(`${where}: ${name} must be an absolute http(s) URL`);
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new ConfigError(`${where}: ${name} must be an http(s) URL`);
+  if (u.username || u.password) throw new ConfigError(`${where}: ${name} must not embed credentials`);
+}
+
+/** The API-key verifier key. The file must be private to its owner, like the signing key file. */
+function readVerifierKey(path: string): string {
+  const st = statSync(path);
+  if (!st.isFile()) throw new ConfigError(`${path} is not a regular file`);
+  if (process.platform !== "win32" && st.mode & 0o077) throw new ConfigError(`${path} is readable by other users (mode ${(st.mode & 0o777).toString(8)}); it holds the API-key verifier key. Run: chmod 600 ${path}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ConfigError(`${path} is not valid JSON (${(error as Error).message}); restore it from backup. A new verifier key would invalidate every issued API key.`);
+  }
+  const key = (parsed as { verifierKey?: unknown })?.verifierKey;
+  if (typeof key !== "string" || key.length < 32) throw new ConfigError(`${path} has no usable verifierKey; restore it from backup. A new verifier key would invalidate every issued API key.`);
+  return key;
+}
+
+function dnsServers(v: string | undefined): string[] {
+  const list = (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  for (const s of list) {
+    const m = /^\[?([^\]]+?)\]?(?::(\d+))?$/.exec(s);
+    const ip = m && isIP(m[1]!) ? m[1]! : isIP(s) ? s : "";
+    const port = m?.[2] && isIP(m[1]!) ? Number(m[2]) : 53;
+    if (!ip || !Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError(`${ENV.dnsServers} must list IP addresses, optionally with :port (got ${s})`);
+  }
+  return list;
+}
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+
+/** Settings that are each valid but contradict one another are refused, not silently resolved. */
+function checkConsistency(c: SearchConfig): void {
+  if (c.publicUrl) checkUrl(c.publicUrl, ENV.publicUrl, "configuration");
+  if (c.web.baseUrl) checkUrl(c.web.baseUrl, ENV.webBaseUrl, "configuration");
+  if (c.devLoopbackPorts.length && !LOOPBACK_HOSTS.has(c.host))
+    throw new ConfigError(`${ENV.devLoopbackPorts} is for local development only and lets retrieval reach services on this machine; it cannot be combined with host ${c.host}, which accepts connections from other machines. Bind to 127.0.0.1 or unset ${ENV.devLoopbackPorts}.`);
+  if (c.browser.interaction && !c.browser.enabled) throw new ConfigError(`browser interaction is on but the browser is off; set ${ENV.browser}=on or turn interaction off`);
+  if (c.storage === "memory" && c.federationKeyFile) throw new ConfigError(`${ENV.federationKeyFile} has no effect with in-memory storage (keys are kept in memory); remove it or use file storage`);
+  if (c.web.provider && c.web.baseUrl && new URL(c.web.baseUrl).protocol !== "https:" && !LOOPBACK_HOSTS.has(new URL(c.web.baseUrl).hostname.replace(/^\[|\]$/g, "")))
+    throw new ConfigError(`${ENV.webBaseUrl} must use https (the provider credential is sent to it); plain http is accepted only for a loopback test endpoint`);
 }
 
 function webConfig(env: NodeJS.ProcessEnv, file: FileConfig): SearchConfig["web"] {
@@ -233,6 +358,7 @@ export function baseUrl(config: SearchConfig, port = config.port): string {
  * anything that exists. Returns what was created.
  */
 export function initDataDir(dataDir: string, settings: FileConfig = {}): { created: string[] } {
+  validateFileConfig(settings, "init settings");
   const created: string[] = [];
   const dir = resolve(dataDir);
   if (!existsSync(dir)) {
