@@ -145,6 +145,7 @@
     "independently-verified": "Independently verified: Search retrieved the description and it held up when checked.",
     "independently-observed": "Independently observed: Search recorded this itself, but no check of its description has passed.",
     "publisher-asserted": "Publisher-asserted only: a registered publisher says so; Search has not independently observed or verified it.",
+    "peer-asserted": "Peer-asserted only: another Search installation listed it; this installation has not independently observed or verified it.",
     unknown: "Unknown: nothing is recorded beyond its identity.",
   };
   var RESULT_TEXT = {
@@ -239,11 +240,22 @@
       var own = o.state === "not-checked" ? "ownership not checked" : "ownership check " + o.state + (o.method ? " (" + o.method + ", " + o.checkedAt + ")" : "");
       s1.appendChild(el("div", "aps-publisher", p.title + ": " + who + "; " + own + ". " + pb.note));
     });
+    var f = c.federation;
+    if (f && f.origin === "federated") {
+      var lv = f.localVerification || {};
+      var rv = f.remoteVerification;
+      var ra = f.remoteAvailable || {};
+      s1.appendChild(el("div", "aps-publisher", "Published by " + ((f.publishedBy && (f.publishedBy.name || f.publishedBy.id)) || "unknown") + ", as stated by " + ((f.firstRecordedBy && (f.firstRecordedBy.networkName || f.firstRecordedBy.networkId)) || "the originating network") + " (not verified here)."));
+      s1.appendChild(el("div", "aps-publisher", "First recorded by " + ((f.firstRecordedBy && (f.firstRecordedBy.networkName || f.firstRecordedBy.networkId)) || "unknown") + "; introduced by peer " + ((f.introducedBy && (f.introducedBy.peerName || f.introducedBy.peerId)) || "unknown") + "."));
+      s1.appendChild(el("div", "aps-publisher", "Checked here: " + (lv.state || "not-checked") + (lv.checkedAt ? " (" + lv.checkedAt + ")" : "") + (lv.matchesRemoteReport === false ? "; differs from what the peer described" : lv.matchesRemoteReport === true ? "; matches what the peer described" : "") + "."));
+      if (rv) s1.appendChild(el("div", "aps-publisher", "The originating network reports: " + ((rv.protocol && rv.protocol.outcome) || "no check") + (rv.protocol && rv.protocol.checkedAt ? " (" + rv.protocol.checkedAt + ")" : "") + " — its claim, not verification here."));
+      s1.appendChild(el("div", "aps-publisher", "Peer: " + (ra.peerState || "unknown") + (ra.lastSuccessfulSync ? ", last synced " + ra.lastSuccessfulSync : "") + "."));
+    }
     s1.appendChild(el("div", "aps-native", nativeLine(c.native)));
     panel.appendChild(s1);
 
     var s2 = step(2, "Inspect", true);
-    if (c.description) s2.appendChild(el("div", null, "Publisher's description: " + c.description));
+    if (c.description) s2.appendChild(el("div", null, (c.federation && c.federation.origin === "federated" ? "Description, as the originating network lists it: " : "Publisher's description: ") + c.description));
     var inputs = c.contract.inputs || [];
     s2.appendChild(el("div", null, inputs.length ? "Inputs: " + inputs.map(function (f) { return f.name + (f.required ? " (required)" : "") + (f.type ? ": " + f.type : ""); }).join(", ") : "Inputs: not stated"));
     var outputs = c.contract.outputs || [];
@@ -421,8 +433,10 @@
       });
       if (r.status && r.status !== "active") meta.appendChild(el("span", "aps-chip", r.status));
       if (r.evidence && r.evidence.observed && r.evidence.observed.availability !== "unknown") meta.appendChild(el("span", "aps-chip", r.evidence.observed.availability));
+      if (r.origin === "federated") meta.appendChild(el("span", "aps-chip", "federated"));
       if (r.match) meta.appendChild(el("span", "aps-chip", "match: " + r.match.kind + " · " + Math.round(r.match.coverage * 100) + "% of terms"));
       li.appendChild(meta);
+      if (r.origin === "federated" && r.federation) li.appendChild(el("div", "aps-inputs", "Listed by another Search installation: " + (r.federation.networkName || r.federation.networkId) + (r.federation.peerName ? ", via peer " + r.federation.peerName : "") + ". Its claims are not verification here."));
       if (r.type === "capability") {
         if (r.providers && r.providers.length) li.appendChild(el("div", "aps-inputs", "Provided by " + r.providers.map(function (p) { return p.title; }).join(", ")));
         var req = ((r.capability && r.capability.inputs) || []).filter(function (f) { return f.required; });

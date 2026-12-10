@@ -313,3 +313,23 @@ test("the crawler never retires a capability a publisher registered", async () =
   assert.equal((await ledger.describe(bookId, PUBLIC)).resource.status, "active", "only its registrant may retire it");
   await ledger.close();
 });
+
+test("a submitted document cannot speak for another origin: foreign interfaces and providers are findings, never attachments", async () => {
+  const { publishing, ledger } = stack();
+  // An existing agent at example.com, recorded by the crawler.
+  const bank = await ledger.observe(
+    { source: { kind: "crawler", id: "test", adapter: "a2a-agent-card", adapterVersion: "1" }, network: "web", visibility: { scope: "public" }, resourceType: "organization", identifiers: [{ scheme: "url", value: "https://example.com" }], basis: "declared", observedAt: new Date().toISOString(), statements: [{ predicate: "name", value: "The real Example" }] },
+    { authority: { origins: ["https://example.com"] } },
+  );
+  const { session } = await enroll(publishing, "Mallory");
+  // Mallory's card, served at her own origin, names example.com as its provider.
+  const r = await publishing.submitDocument(session, { adapter: "a2a-agent-card", body: JSON.stringify(A2A_1_CARD), url: `http://mallory.test:${port}/.well-known/agent-card.json` });
+  assert.equal(r.registered, true);
+  assert.ok(r.findings.some((f) => f.code === "publish.outside-authority"), JSON.stringify(r.findings));
+  assert.notEqual(r.resourceId, bank.resourceId);
+  // example.com's resource gained nothing from Mallory.
+  const view = await ledger.describe(bank.resourceId!, PUBLIC);
+  assert.deepEqual(view.claims["name"]!.map((c) => c.value), ["The real Example"]);
+  assert.ok(Object.values(view.claims).flat().every((c) => c.source.kind !== "publisher"));
+  await ledger.close();
+});

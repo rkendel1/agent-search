@@ -1118,7 +1118,7 @@ export class FederationService {
             identifiers: [ref(c.id)],
             basis: "declared",
             observedAt: at,
-            statements: [...Object.entries(c.claims).filter(([k]) => !NOT_EXPORTED.test(k)).map(([predicate, value]) => ({ predicate, value })), { predicate: "federation.provenance", value: { ...provenance, remoteResourceId: c.id, remoteProvider: r.id } }],
+            statements: [...Object.entries(c.claims).filter(([k]) => !NOT_EXPORTED.test(k)).map(([predicate, value]) => ({ predicate, value })), { predicate: "federation.provenance", value: { ...provenance, remoteResourceId: c.id, remoteProvider: r.id } }, ...(rec.publisher ? [{ predicate: "federation.publisher", value: { ...rec.publisher, assertedBy: net, note: "the originating network's statement of who published this; not this installation's verification" } }] : [])],
             retracts: priorCapClaims.filter((k) => !(k in c.claims)),
             idempotencyKey: `federation:${peer.id}:${rec.id}:${rec.revision}:${c.id}`,
           },

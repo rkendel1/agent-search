@@ -75,12 +75,12 @@ const ok = async (base: string, method: "GET" | "POST", path: string, key: strin
 const A = (m: "GET" | "POST", p: string, k: string, b?: unknown) => ok(aUrl(), m, p, k, b);
 const B = (m: "GET" | "POST", p: string, k: string, b?: unknown) => ok(httpB.url, m, p, k, b);
 
-async function until<T>(fn: () => Promise<T | undefined | null | false>, what: string, ms = 60_000): Promise<T> {
+async function until<T>(fn: () => Promise<T | undefined | null | false>, what: string | (() => string), ms = 60_000): Promise<T> {
   const deadline = Date.now() + ms;
   for (;;) {
     const v = await fn();
     if (v) return v;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}\n--- A's log (tail) ---\n${aLog.slice(-3000)}`);
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${typeof what === "function" ? what() : what}\n--- A's log (tail) ---\n${aLog.slice(-3000)}`);
     await new Promise((r) => setTimeout(r, 150));
   }
 }
@@ -206,13 +206,17 @@ const syncB = async (): Promise<any> => rtB.federation.sync(peerId, "operator");
  * other key (two requests per sync), and a record A just changed is served once it settles.
  */
 async function syncUntil(pred: (all: any[]) => boolean, what: string): Promise<any[]> {
-  const all: any[] = [];
+  // B's own worker also syncs the peer on schedule (enabling it makes it due at once), so the
+  // condition is checked over every sync of the peer since this step began, whoever started it.
+  const since = new Date(Date.now() - 1000).toISOString();
+  let all: any[] = [];
   return until(async () => {
-    all.push(await syncB());
+    await syncB();
+    all = (await rtB.federation.syncs(peerId, 500)).filter((x) => x.startedAt >= since).reverse();
     if (pred(all)) return all;
     await new Promise((r) => setTimeout(r, 1500));
     return undefined;
-  }, `${what} (syncs: ${JSON.stringify(all.slice(-2))})`, 60_000);
+  }, () => `${what} (${all.length} syncs; last: ${JSON.stringify(all.slice(-2))})`, 60_000);
 }
 const total = (all: any[], k: string) => all.reduce((n, x) => n + (x.counts?.[k] ?? 0), 0);
 
@@ -299,6 +303,13 @@ test("4: B keeps provenance and ownership apart: the publisher, the originating 
   // Every claim B holds about it is attributed to the peer, as declared.
   assert.ok(r.evidence.claimed.every((c: any) => c.source.kind === "federation" && c.source.id === peerId && c.basis === "declared"));
   assert.equal(r.assurance.peerAsserted, true);
+  // Its capabilities carry the same statement of who published them, as A's claim.
+  const imps = (await B("GET", `/v1/admin/peers/${peerId}/imports`, bAdmin)).imports;
+  const capId = Object.values(imps.find((i: any) => i.resourceId === importAgent)?.capabilityResources ?? {})[0] as string;
+  assert.ok(capId, JSON.stringify(imps.map((i: any) => i.capabilityResources)));
+  const cap = (await B("GET", `/v1/capabilities/${capId}`, bReader)).federation;
+  assert.equal(cap.publishedBy.name, "Alice Routes");
+  assert.equal(cap.publishedBy.statedBy, aNet);
 });
 
 test("5-6: B verifies the canonical URL itself; local and remote evidence are reported separately", async () => {
