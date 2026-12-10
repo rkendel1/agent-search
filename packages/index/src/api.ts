@@ -57,6 +57,11 @@ export interface SearchResult {
    * share of query terms matched). Not a probability and not comparable across queries.
    */
   score: number;
+  /**
+   * How evidence adjusted the score: score = relevance x factor. Signals and their meaning
+   * are listed; ownership and registration are never signals.
+   */
+  ranking?: { relevance: number; factor: number; signals: { signal: string; factor: number; via: string; meaning: string }[] };
   matchedTerms: string[];
   evidence: Evidence;
   /** For capabilities: what it takes and offers, as its sources state it. */
@@ -90,7 +95,7 @@ export interface MatchExplanation {
   protocol?: { requested: string[]; matched: string[] };
   /** Capability constraints the request applied, with this result's stated value. */
   constraints: { constraint: string; requested: unknown; stated: unknown }[];
-  evidence: { verified: string[]; expired: string[]; selfDeclared: boolean; availability: string; status: string; stale: boolean; lastObservedAt: string | null };
+  evidence: { verified: string[]; expired: string[]; selfDeclared: boolean; availability: string; status: string; stale: boolean; lastObservedAt: string | null; signals: { signal: string; factor: number; via: string; meaning: string }[] };
 }
 
 export interface Coverage {
@@ -182,6 +187,7 @@ function toResult(hit: Hit, now: Date, staleMs: number): SearchResult {
     providers: d.providers,
     labels: hit.labels,
     score: hit.score,
+    ...(hit.ranking ? { ranking: { relevance: hit.relevance ?? hit.score, factor: hit.ranking.factor, signals: hit.ranking.signals } } : {}),
     matchedTerms: hit.matchedTerms,
     ...(d.capability ? { capability: d.capability } : {}),
     ...(d.native ? { native: d.native } : {}),
@@ -213,7 +219,7 @@ export class SearchApi {
 
   constructor(options: SearchApiOptions) {
     this.#ledger = options.ledger;
-    this.reader = options.reader ?? new IndexReader(options.ledger, options.now ? { now: options.now } : {});
+    this.reader = options.reader ?? new IndexReader(options.ledger, { ...(options.now ? { now: options.now } : {}), ...(options.staleAfterDays !== undefined ? { staleAfterDays: options.staleAfterDays } : {}) });
     this.#projector = options.projector;
     this.#interval = options.refreshIntervalMs ?? 1000;
     this.#now = options.now ?? (() => new Date());
@@ -332,6 +338,16 @@ export class SearchApi {
         availability: view.evidence.availability,
         lastObservedAt: view.lastObservedAt ?? null,
       },
+      assurance: assuranceOf({
+        labels: view.evidence.labels,
+        declaredBy: view.evidence.declaredBy,
+        sourceKinds: Object.values(view.claims).flat().map((c) => c.source.kind),
+        conflicts: 0,
+        stale: isStale(view.lastObservedAt, this.reader.now(), this.#staleMs),
+        availability: view.evidence.availability,
+        own: verificationTargets(view.evidence, this.reader.now()),
+        providers: [],
+      }),
       relationships: {
         outgoing: view.relationships.outgoing.map(({ kind, to }) => ({ kind, id: to })),
         incoming: view.relationships.incoming.map(({ kind, from }) => ({ kind, id: from })),
@@ -401,6 +417,7 @@ export class SearchApi {
           status: p.resource.status,
           identifiers: p.identifiers.filter((i) => i.scheme !== "name"),
           labels: p.evidence.labels,
+          verification: verificationTargets(p.evidence, now),
           documentation: docs,
           ...(typeof p.display["appport.application.id"] === "string" ? { appportApplicationId: p.display["appport.application.id"] } : {}),
           ...(await this.#publisherOf(p, viewer, now)),
@@ -498,6 +515,16 @@ export class SearchApi {
       },
       freshness: { lastObservedAt: lastObservedAt ?? null, ageDays, stale, staleAfterDays: this.#staleMs / DAY_MS, note: "Staleness is this instance's policy. Being observed recently does not mean the capability works." },
       unknown,
+      assurance: assuranceOf({
+        labels: eff.labels,
+        declaredBy: view.evidence.declaredBy,
+        sourceKinds: Object.values(view.claims).flat().map((c) => c.source.kind),
+        conflicts: conflicts.length,
+        stale,
+        availability: view.evidence.availability,
+        own: verificationTargets(view.evidence, now),
+        providers: providers.map((p) => ({ id: p.id, targets: (p as { verification?: ReturnType<typeof verificationTargets> }).verification ?? [] })),
+      }),
       evidence: {
         labels: eff.labels,
         expired: eff.expired,
@@ -669,7 +696,62 @@ export function explain(r: SearchResult, terms: readonly string[], protocols: re
       status: r.status,
       stale: r.evidence.stale,
       lastObservedAt: r.evidence.retrieved.lastObservedAt ?? null,
+      signals: r.ranking?.signals ?? [],
     },
+  };
+}
+
+/** Protocol, capability and endpoint checks of a resource as of `now` (ownership excluded). */
+export function verificationTargets(evidence: { dimensions: Record<string, { targets: Record<string, { state: string; checkedAt: string; method: string; expiresAt?: string; lastVerifiedAt?: string }> }> }, now: Date) {
+  const t = now.toISOString();
+  return (["protocol", "capability", "endpoint"] as const).flatMap((dimension) =>
+    Object.entries(evidence.dimensions[dimension]?.targets ?? {}).map(([target, x]) => ({
+      dimension,
+      target,
+      state: x.state === "verified" && x.expiresAt && x.expiresAt <= t ? "expired" : x.state,
+      checkedAt: x.checkedAt,
+      method: x.method,
+      ...(x.expiresAt ? { expiresAt: x.expiresAt } : {}),
+      lastVerifiedAt: x.lastVerifiedAt ?? null,
+    })),
+  );
+}
+
+/**
+ * What kind of knowledge Search has about a resource, kept apart:
+ *  - publisherAsserted:      a registered publisher submitted claims about it;
+ *  - independentlyObserved:  Search (crawler, directory, protocol probe) recorded claims itself;
+ *  - independentlyVerified:  a check of its description (or its provider's) passed and is current;
+ *  - stale, conflicting, unavailable: as named; unknown: nothing is recorded beyond its identity.
+ * Ownership is not part of verification. None of this implies safety or authority.
+ */
+export function assuranceOf(input: {
+  labels: readonly string[];
+  declaredBy: readonly string[];
+  sourceKinds: readonly string[];
+  conflicts: number;
+  stale: boolean;
+  availability: string;
+  own: ReturnType<typeof verificationTargets>;
+  providers: { id: string; targets: ReturnType<typeof verificationTargets> }[];
+}) {
+  const verifiedVia = input.own.some((c) => c.state === "verified") ? "own" : input.providers.find((p) => p.targets.some((c) => c.state === "verified"))?.id;
+  const failedVia = input.own.some((c) => c.state === "failed") ? "own" : input.providers.find((p) => p.targets.some((c) => c.state === "failed"))?.id;
+  const relevant = verifiedVia === "own" || (!verifiedVia && input.own.length) ? input.own : (input.providers.find((p) => p.id === (verifiedVia ?? failedVia))?.targets ?? []);
+  const observed = input.sourceKinds.some((k) => k === "crawler" || k === "directory" || k === "protocol-probe" || k === "search-provider");
+  const asserted = input.declaredBy.some((k) => k.startsWith("publisher:"));
+  const state = verifiedVia && !(failedVia && failedVia === verifiedVia) ? "independently-verified" : observed ? "independently-observed" : asserted ? "publisher-asserted" : "unknown";
+  return {
+    state,
+    publisherAsserted: asserted,
+    independentlyObserved: observed,
+    independentlyVerified: verifiedVia ? { via: verifiedVia === "own" ? "own" : { provider: verifiedVia }, checks: relevant } : null,
+    ...(failedVia ? { latestCheckFailed: { via: failedVia === "own" ? "own" : { provider: failedVia } } } : {}),
+    stale: input.stale,
+    conflicting: input.conflicts > 0 || input.labels.includes("declared-mismatch"),
+    unavailable: input.availability === "unavailable",
+    unknown: !observed && !asserted && !verifiedVia,
+    note: "Verified means Search retrieved the description and it held up when checked: not that the capability works, is safe, or that anyone may use it. Ownership verification says who controls the origin and is reported separately.",
   };
 }
 

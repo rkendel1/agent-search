@@ -7,6 +7,8 @@ import { DOCUMENT_ADAPTERS, discoverAppPort, type AdapterOutput, type Finding } 
 import type { DiscoveryService, DiscoveryTask } from "./pipeline.js";
 import { PublishingError, type PublisherSession, type PublishingService } from "./publishing.js";
 import { advertisedBy } from "./reconcile.js";
+import { DueWatermark, NEVER } from "./due.js";
+import type { VerificationService } from "./verification.js";
 
 /**
  * Publications: the publisher product built on the existing primitives.
@@ -237,6 +239,12 @@ export interface PublicationServiceOptions {
    * so a network attacker cannot answer for the origin). Local development: loopback ports.
    */
   insecureOriginAllowed?: (origin: string) => boolean;
+  /**
+   * Independent verification. When given, each settled publish or refresh run is also
+   * evaluated as a descriptor check (the same retrieval, not a second one), and a published
+   * resource is enrolled for scheduled checks.
+   */
+  verifier?: VerificationService;
 }
 
 export class PublicationService {
@@ -247,6 +255,10 @@ export class PublicationService {
   readonly #now: () => Date;
   readonly #dns: TxtResolver;
   readonly #insecure: (origin: string) => boolean;
+  readonly #verifier: VerificationService | undefined;
+  readonly #watermark: DueWatermark;
+  /** In-flight records written before Slice 8 lack the `inFlight` field: read them once per process. */
+  #legacyChecked = false;
   readonly limits: PublicationLimits;
 
   constructor(options: PublicationServiceOptions) {
@@ -263,10 +275,13 @@ export class PublicationService {
       this.#dns = r;
     }
     this.#insecure = options.insecureOriginAllowed ?? (() => false);
+    this.#verifier = options.verifier;
+    this.#watermark = new DueWatermark(this.#ledger, "publication-refresh", this.#now);
     const db = this.#db as unknown as { collection(n: string): { createIndex?(c: { name: string; type: "hash"; field: string }): void; listIndexes?(): { name: string }[] } };
     for (const [c, f] of [
       [PUBLICATIONS, "publisherId"],
       [PUBLICATIONS, "state"],
+      [PUBLICATIONS, "inFlight"],
       [CHALLENGES, "publicationId"],
       [REFRESHES, "publicationId"],
       [AUDIT, "publicationId"],
@@ -308,7 +323,12 @@ export class PublicationService {
   /** Write the record if nobody changed it since it was read; CONFLICT otherwise (a concurrent change won). */
   async #save(rec: PublicationRecord & { __version?: number }, changes: Partial<PublicationRecord>): Promise<PublicationRecord> {
     // JSON round trip: drops undefined fields at every depth (a field set to undefined is removed).
-    const next = JSON.parse(JSON.stringify({ ...strip<PublicationRecord>(rec), ...changes, updatedAt: this.#now().toISOString() })) as PublicationRecord;
+    const merged = { ...strip<PublicationRecord>(rec), ...changes, updatedAt: this.#now().toISOString() } as PublicationRecord & { inFlight?: true; dueAt?: string };
+    // Scheduling fields, derived here (the one writer) so a pass need not scan every record:
+    // `inFlight` is hash-indexed; `dueAt` feeds the earliest-due watermark.
+    merged.inFlight = merged.refresh?.runId ? true : (undefined as never);
+    merged.dueAt = merged.state === "published" && merged.source?.type === "url" && !merged.refresh?.runId && merged.refresh?.nextAt ? merged.refresh.nextAt : (undefined as never);
+    const next = JSON.parse(JSON.stringify(merged)) as PublicationRecord & { dueAt?: string };
     try {
       await this.#db.transaction(async (tx) => {
         tx.collection(PUBLICATIONS).set(rec.id, next as never, (rec.__version !== undefined ? { ifVersion: rec.__version } : { requireAbsent: true }) as never);
@@ -317,6 +337,7 @@ export class PublicationService {
       if (/precondition|version|conflict|exists/i.test((e as Error).message)) throw err("INVALID_INPUT", "the publication changed while this request ran; read it again and retry", { conflict: true });
       throw e;
     }
+    if (next.dueAt) await this.#watermark.lower(next.dueAt);
     return next;
   }
 
@@ -889,6 +910,12 @@ export class PublicationService {
       stateReason: undefined,
     } as Partial<PublicationRecord>);
     await this.audit({ ...this.#auditBase(actor), publisherId: fresh.publisherId, action: "publication.published", publicationId: rec.id, resourceId, outcome: "ok", detail: { scope: rec.scope } });
+    if (this.#verifier) {
+      // A URL publication was just retrieved and evaluated: the next check follows the interval.
+      // A submitted document is checked against its canonical URL now.
+      const dueAt = fresh.source.type === "url" ? new Date(this.#now().getTime() + this.#verifier.limits.intervalMs).toISOString() : this.#now().toISOString();
+      await this.#verifier.enroll(resourceId, this.#viewer(fresh), { by: "service:publication-worker", publisherId: fresh.publisherId, dueAt }).catch(() => undefined);
+    }
     return this.#view(saved);
   }
 
@@ -912,17 +939,27 @@ export class PublicationService {
    * One worker pass: settle finished runs, then start due refreshes within the budgets.
    * Idempotent; safe to run from several workers (a publication's record version decides).
    */
-  async tick(): Promise<{ settled: number; started: number; revalidated: number }> {
+  async tick(): Promise<{ settled: number; started: number; revalidated: number; scanned: boolean }> {
     let settled = 0;
     let started = 0;
-    const inFlight = (await this.#all<PublicationRecord & { __version: number }>(PUBLICATIONS, [{ field: "state", in: ["draft", "pending-verification", "published"] }])).filter((r) => r.refresh.runId);
+    // In-flight runs through the hash index (records from before Slice 8: one legacy read per process).
+    const legacy = this.#legacyChecked ? [] : (await this.#all<PublicationRecord & { __version: number }>(PUBLICATIONS, [{ field: "state", in: ["draft", "pending-verification", "published"] }])).filter((r) => r.refresh.runId && !(r as { inFlight?: true }).inFlight);
+    const inFlight = [...legacy, ...(await this.#all<PublicationRecord & { __version: number }>(PUBLICATIONS, [{ field: "inFlight", eq: true }]))];
     for (const r of inFlight) if (await this.#settle(r).catch(() => false)) settled++;
+    this.#legacyChecked = true;
     const now = this.#now().toISOString();
-    const due = (await this.#all<PublicationRecord & { __version: number }>(PUBLICATIONS, [{ field: "state", eq: "published" }]))
-      .filter((r) => r.source.type === "url" && !r.refresh.runId && r.refresh.nextAt && r.refresh.nextAt <= now)
-      .sort((a, b) => (a.refresh.nextAt ?? "").localeCompare(b.refresh.nextAt ?? ""));
+    const before = await this.#watermark.read();
+    // Nothing due: read no publication. The watermark is never later than the earliest due refresh.
+    if (before && before.earliestDueAt > now) {
+      const revalidated = await this.#revalidateIfDue().catch(() => 0);
+      return { settled, started, revalidated, scanned: false };
+    }
+    const waiting = (await this.#all<PublicationRecord & { __version: number }>(PUBLICATIONS, [{ field: "state", eq: "published" }])).filter((r) => r.source.type === "url" && !r.refresh.runId && r.refresh.nextAt);
+    const due = waiting.filter((r) => r.refresh.nextAt! <= now).sort((a, b) => (a.refresh.nextAt ?? "").localeCompare(b.refresh.nextAt ?? ""));
     const perPublisher = new Map<string, number>();
-    for (const r of inFlight) perPublisher.set(r.publisherId, (perPublisher.get(r.publisherId) ?? 0) + 1);
+    const current = settled ? await this.#all<PublicationRecord & { __version: number }>(PUBLICATIONS, [{ field: "inFlight", eq: true }]) : inFlight.filter((r) => r.refresh.runId);
+    for (const r of current) perPublisher.set(r.publisherId, (perPublisher.get(r.publisherId) ?? 0) + 1);
+    const startedIds = new Set<string>();
     for (const r of due) {
       if (started >= this.limits.maxRefreshesPerPass) break;
       if ((perPublisher.get(r.publisherId) ?? 0) >= this.limits.maxConcurrentRefreshesPerPublisher) continue;
@@ -933,12 +970,23 @@ export class PublicationService {
         await this.#save(fresh, { refresh: { ...fresh.refresh, runId: run.id, runStartedAt: this.#now().toISOString(), runPurpose: "refresh" } });
         perPublisher.set(r.publisherId, (perPublisher.get(r.publisherId) ?? 0) + 1);
         started++;
+        startedIds.add(r.id);
       } catch {
         /* another worker took it, or the record changed: the next pass decides */
       }
     }
-    const revalidated = await this.revalidate().catch(() => 0);
-    return { settled, started, revalidated };
+    await this.#watermark.settle(before, waiting.filter((r) => !startedIds.has(r.id)).map((r) => r.refresh.nextAt!).sort()[0] ?? NEVER);
+    const revalidated = await this.#revalidateIfDue().catch(() => 0);
+    return { settled, started, revalidated, scanned: true };
+  }
+
+  #revalidatedAt = 0;
+  /** Ownership revalidation reads published records; it is daily work, so a pass runs it at most once a minute. */
+  async #revalidateIfDue(): Promise<number> {
+    const t = this.#now().getTime();
+    if (t - this.#revalidatedAt < 60_000) return 0;
+    this.#revalidatedAt = t;
+    return this.revalidate();
   }
 
   /** Settle a publication whose run completed: bind the observed resource, record the outcome, schedule the next refresh. */
@@ -958,6 +1006,12 @@ export class PublicationService {
     const record = { id: nid("prf", rec.id, runId), publicationId: rec.id, publisherId: rec.publisherId, runId, purpose, startedAt: rec.refresh.runStartedAt, completedAt: at, taskStatus: task?.status ?? "missing", ...(contentHash ? { contentHash } : {}), ...(outcome?.lifecycle ? { lifecycle: outcome.lifecycle } : {}), ...(outcome?.error ? { error: outcome.error } : {}), ...(resourceId ? { resourceId } : {}) };
     await this.#db.collection(REFRESHES).insert(record as never, record.id).catch(() => {});
 
+    // Independent verification of the same retrieval (no second request). A failure here is
+    // recorded by the verifier itself; it never blocks the publication's own bookkeeping.
+    const subject = resourceId ?? rec.resourceId;
+    if (this.#verifier && subject) {
+      await this.#verifier.evaluateRun(subject, rec.scope, runId, { trigger: `publication-${purpose}`, publisherId: rec.publisherId }).catch(() => undefined);
+    }
     if (!ok || !resourceId) {
       // A failed retrieval is never a removal: the resource keeps its state; the failure is
       // recorded, and the next attempt backs off.

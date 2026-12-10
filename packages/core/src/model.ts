@@ -287,7 +287,31 @@ export interface RelationshipRecord {
 
 export const VERIFICATION_DIMENSIONS = ["ownership", "endpoint", "protocol", "capability", "corroboration"] as const;
 export type VerificationDimension = (typeof VERIFICATION_DIMENSIONS)[number];
-export type VerificationOutcome = "verified" | "failed" | "unverifiable";
+/**
+ * The result of one check.
+ *  - verified:     the check passed (the product calls this "passed").
+ *  - failed:       the check ran and the subject did not meet it.
+ *  - inconclusive: the check could not decide (e.g. robots.txt forbids the retrieval, the destination is refused).
+ *  - unavailable:  the subject could not be reached (timeout, network, 5xx). Never a withdrawal.
+ *  - unverifiable: Search has no safe way to check this protocol (e.g. MCP tools/list needs a session).
+ * "expired" is not stored: it is derived from `expiresAt` at read time.
+ */
+export const VERIFICATION_OUTCOMES = ["verified", "failed", "inconclusive", "unavailable", "unverifiable"] as const;
+export type VerificationOutcome = (typeof VERIFICATION_OUTCOMES)[number];
+
+/** A contract as observed by a check: a stable fingerprint and its parts, for change detection. */
+export interface ObservedContract {
+  /** e.g. "sha256:<hex>", over the contract's items (statements and relationships, no times). */
+  fingerprint: string;
+  /** The version the document states (A2A card version, OpenAPI info.version, AppPort application version). */
+  version?: string;
+  /** The protocol version the document follows (e.g. OpenAPI 3.1.0, A2A 1.0). */
+  protocolVersion?: string;
+  /** False when part of the contract was not checked (e.g. unresolved remote $ref). */
+  complete: boolean;
+  /** Item key -> digest; bounded. Lets a reader see which items were added, removed or changed. */
+  items?: Record<string, string>;
+}
 
 export interface VerificationInput {
   resourceId: string;
@@ -303,12 +327,58 @@ export interface VerificationInput {
   expiresAt?: string;
   /** The evidence behind the decision. Kept verbatim. */
   evidence: { kind: string; digest?: string; ref?: string; data?: unknown };
+  /** The protocol the check applied to, when it is protocol-specific. */
+  protocol?: { name: string; version?: string };
+  /** When the check started (checkedAt is when it completed). */
+  startedAt?: string;
+  /** Request/correlation id tying the record to the request, run and task that produced it. */
+  correlationId?: string;
+  /** The contract the check observed, when it observed one. */
+  contract?: ObservedContract;
+  /** Why a check did not pass, classified; detail is bounded. */
+  failure?: { category: string; detail?: string };
+  /** The records this decision rests on. Each is in the ledger or the run store, never only here. */
+  references?: { observations?: string[]; content?: string; run?: string; task?: string; verifications?: string[] };
 }
 
 export interface VerificationRecord extends VerificationInput {
   id: string;
   scopeKey: string;
   recordedAt: string;
+  /** Copied from contract.fingerprint so records can be found by it. */
+  fingerprint?: string;
+}
+
+/**
+ * A relationship Search derived from its own evidence (not one a document asserted). Never a
+ * merge and never shared ownership: two resources stay two resources.
+ *  - same-contract:   both resources' latest passing checks observed the identical contract fingerprint (strength exact).
+ *  - shares-endpoint: both resources' recorded interfaces name the same endpoint URL (strength strong).
+ */
+export const ASSOCIATION_KINDS = ["same-contract", "shares-endpoint"] as const;
+export type AssociationKind = (typeof ASSOCIATION_KINDS)[number];
+
+export interface AssociationRecord {
+  /** Deterministic: digest(scope, kind, sorted pair). */
+  id: string;
+  kind: AssociationKind;
+  /** The pair, sorted, so (a, b) and (b, a) are one association. */
+  a: string;
+  b: string;
+  scopeKey: string;
+  /** exact | strong. Semantics are documented per kind; never a probability. */
+  strength: "exact" | "strong";
+  /** How Search came to it, e.g. "verification.fingerprint", "verification.endpoint". */
+  method: string;
+  /** current: the latest evidence still supports it. superseded: it no longer does. disputed: the two are registered to different publishers. */
+  status: "current" | "superseded" | "disputed";
+  /** The value both share (fingerprint or endpoint URL). */
+  basis: string;
+  evidence: { verifications: string[] };
+  firstObservedAt: string;
+  lastObservedAt: string;
+  /** Status changes, oldest first, bounded. */
+  history: { at: string; status: AssociationRecord["status"]; reason: string }[];
 }
 
 export interface LifecycleEvent {

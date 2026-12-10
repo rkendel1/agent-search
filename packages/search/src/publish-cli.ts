@@ -137,6 +137,30 @@ export async function publishCommand(args: string[], values: Values, io: Io): Pr
       }
       return 0;
     }
+    if (first === "verify" || first === "verification") {
+      // A publication id or a resource id. Reading works for any visible resource; a check can be
+      // requested only for this publisher's registered resources (the service enforces it).
+      const view = args[2];
+      if (!id) throw new ApiError(0, "USAGE", "usage: appport-search publish verify <publication-id|resource-id>   |   publish verification <id> [history|changes|availability|relationships]");
+      let resourceId = id;
+      if (id.startsWith("pbl_")) {
+        const p: View & { resource?: { id: string } } = await api.get(`/v1/publications/${encodeURIComponent(id)}`);
+        if (!p.resource?.id) throw new ApiError(0, "USAGE", `publication ${id} is not published yet: nothing to verify`);
+        resourceId = p.resource.id;
+      }
+      const path = `/v1/resources/${encodeURIComponent(resourceId)}`;
+      if (first === "verify") {
+        const r: { queued: boolean; supported: boolean; reason?: string } = await api.post(`${path}/verification`, reason ? { reason } : {});
+        if (json) io.out(JSON.stringify(r));
+        else io.out(r.queued ? `Queued a check of ${resourceId}. Read the result with: appport-search publish verification ${resourceId}` : `Not checkable: ${r.reason ?? "unsupported protocol"} (recorded as unverifiable)`);
+        return 0;
+      }
+      const sub = view && ["history", "changes", "availability", "relationships"].includes(view) ? (view === "relationships" ? "/relationships" : `/verification/${view}`) : "/verification";
+      const r = await api.get(`${path}${sub}`);
+      if (json || sub !== "/verification") io.out(JSON.stringify(r, null, json ? 0 : 2));
+      else printVerification(io, r as never);
+      return 0;
+    }
     if (["refresh", "retire", "reactivate", "history", "update"].includes(first ?? "")) {
       if (!id) throw new ApiError(0, "USAGE", `usage: appport-search publish ${first} <publication-id>`);
       const path = `/v1/publications/${encodeURIComponent(id)}`;
@@ -221,4 +245,19 @@ export async function publishCommand(args: string[], values: Values, io: Io): Pr
     }
     throw e;
   }
+}
+
+/** Human-readable verification status (the JSON is available with --json). */
+export function printVerification(io: Io, r: { resourceId: string; protocol: string; support: { supported: boolean; reason?: string; notChecked?: string[] }; checks: { target: string; result: string; checkedAt: string; lastPassedAt: string | null; failure?: { category: string; detail?: string }; contract?: { fingerprint: string; version: string | null; complete: boolean } }[]; schedule: { enrolled: boolean; state?: string; nextAt?: string }; ownership?: { note: string }; note?: string }): void {
+  io.out(`${r.resourceId}  protocol ${r.protocol}  ${r.support.supported ? "checkable" : `not checkable: ${r.support.reason ?? ""}`}`);
+  if (!r.checks.length) io.out("  no checks recorded yet");
+  for (const c of r.checks) {
+    io.out(`  ${c.target.padEnd(28)} ${c.result.padEnd(13)} checked ${c.checkedAt}${c.lastPassedAt && c.result !== "passed" ? `  last passed ${c.lastPassedAt}` : ""}`);
+    if (c.failure) io.out(`      ${c.failure.category}${c.failure.detail ? `: ${c.failure.detail}` : ""}`);
+    if (c.contract) io.out(`      contract ${c.contract.fingerprint.slice(0, 23)}…${c.contract.version ? ` version ${c.contract.version}` : ""}${c.contract.complete ? "" : " (incomplete: remote references not checked)"}`);
+  }
+  io.out(`  schedule: ${r.schedule.enrolled ? `${r.schedule.state}${r.schedule.nextAt ? `, next ${r.schedule.nextAt}` : ""}` : "not enrolled"}`);
+  if (r.support.notChecked?.length) io.out(`  not checked: ${r.support.notChecked.join("; ")}`);
+  if (r.ownership) io.out(`  ${r.ownership.note}`);
+  if (r.note) io.out(`  ${r.note}`);
 }

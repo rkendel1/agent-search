@@ -103,3 +103,12 @@ registered:
 `ownership.state` is `verified`, `expired`, `failed` (revoked or transferred away) or
 `not-checked`. It is read from the ledger at request time; it never changes the capability's
 own evidence or its ranking.
+
+## Verification (Slice 8)
+
+| Command / route | What it does |
+|---|---|
+| `appport-search publish verify <publication-id\|resource-id> [--reason r]` · `POST /v1/resources/{id}/verification` `{reason?}` | Ask Search to check your own registered resource now. `429` within 10 minutes of the previous request; `403` for another publisher's resource. |
+| `appport-search publish verification <id> [history\|changes\|availability\|relationships]` · `GET /v1/resources/{id}/verification[/history\|/changes\|/availability]`, `GET /v1/resources/{id}/relationships` | Read verification status, history, contract changes, availability and relationships. |
+
+See the [verification guide](verification.md).

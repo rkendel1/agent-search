@@ -5,7 +5,7 @@ import { createServices } from "@appport/services";
 import { BrowserRuntime } from "@appport/search-browser";
 import { ResourceLedger } from "@appport/search-core";
 import { IndexProjector, IndexReader, SearchApi, readState } from "@appport/search-index";
-import { DiscoveryService, PublicationService, PublishingService } from "@appport/search-ingest";
+import { DiscoveryService, PublicationService, PublishingService, VerificationService } from "@appport/search-ingest";
 import { DestinationPolicy, Retriever, WebNetworkAdapter } from "@appport/search-retrieval";
 import { BRAVE_TERMS_VERSION, ProviderGateway, boundedHttp, braveProvider, type ProviderHttp, type WebSearchProvider } from "@appport/search-web";
 import { KeyManager, OPERATOR_ID, APPLICATION_ID, localPolicyAuthorizer, searchExtension } from "./authority.js";
@@ -40,6 +40,7 @@ export interface RuntimeOptions {
   webHttp?: ProviderHttp;
   /** Publication limits (tests shorten intervals). */
   publicationLimits?: ConstructorParameters<typeof PublicationService>[0]["limits"];
+  verificationLimits?: ConstructorParameters<typeof VerificationService>[0]["limits"];
 }
 
 /** Why web search is or is not available, without revealing any credential. */
@@ -85,6 +86,7 @@ export class SearchRuntime {
   readonly discovery: DiscoveryService;
   readonly publishing: PublishingService;
   readonly publications: PublicationService;
+  readonly verification: VerificationService;
   readonly projector: IndexProjector;
   readonly reader: IndexReader;
   readonly api: SearchApi;
@@ -125,7 +127,9 @@ export class SearchRuntime {
     this.discovery = new DiscoveryService({ ledger: this.ledger, retriever: this.retriever, services: this.services as never, operator: { principalId: OPERATOR_ID, principalType: "operator" }, ...(options.now ? { now: options.now } : {}) });
     this.publishing = new PublishingService({ ledger: this.ledger, services: this.services as never, retriever: this.retriever, ...(options.now ? { now: options.now } : {}) });
     const loopbackOrigins = new Set(config.devLoopbackPorts.flatMap((p) => [`http://127.0.0.1:${p}`, `http://localhost:${p}`, `http://[::1]:${p}`]));
+    this.verification = new VerificationService({ ledger: this.ledger, discovery: this.discovery, ...(options.now ? { now: options.now } : {}), ...(options.verificationLimits ? { limits: options.verificationLimits } : {}) });
     this.publications = new PublicationService({
+      verifier: this.verification,
       ledger: this.ledger,
       publishing: this.publishing,
       discovery: this.discovery,
@@ -282,6 +286,12 @@ export class SearchWorker {
       if (p.settled || p.started || p.revalidated) rt.log("publications.tick", p);
     } catch (e) {
       rt.log("publications.tick-error", { message: (e as Error).message.slice(0, 300) });
+    }
+    try {
+      const v = await rt.verification.tick();
+      if (v.settled || v.started) rt.log("verification.tick", v);
+    } catch (e) {
+      rt.log("verification.tick-error", { message: (e as Error).message.slice(0, 300) });
     }
     try {
       await rt.projector.tick();

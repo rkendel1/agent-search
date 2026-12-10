@@ -6,13 +6,13 @@ import {
   type VerificationRecord,
 } from "./model.js";
 
-export type TargetState = "verified" | "failed" | "expired" | "unverifiable";
+export type TargetState = "verified" | "failed" | "expired" | "unverifiable" | "inconclusive" | "unavailable";
 export type DimensionState = TargetState | "mixed" | "unverified";
 
 export interface DimensionSummary {
   state: DimensionState;
   /** Latest record per checked target. A target is what was checked within the dimension. */
-  targets: Record<string, { state: TargetState; checkedAt: string; method: string; verificationId: string; expiresAt?: string }>;
+  targets: Record<string, { state: TargetState; checkedAt: string; method: string; verificationId: string; expiresAt?: string; lastVerifiedAt?: string }>;
 }
 
 /**
@@ -20,7 +20,8 @@ export interface DimensionSummary {
  *
  * `labels` uses the product vocabulary: self-declared, ownership-verified,
  * endpoint-verified, protocol-verified, capability-verified,
- * independently-corroborated, unverified, unavailable, suspended, retired.
+ * independently-corroborated, unverified, verification-failed, declared-mismatch, unavailable,
+ * suspended, retired.
  */
 export interface EvidenceSummary {
   declared: boolean;
@@ -66,14 +67,19 @@ export function summarizeEvidence(input: {
   const ordered = [...input.verifications].sort((a, b) => a.checkedAt.localeCompare(b.checkedAt) || a.id.localeCompare(b.id));
   for (const dimension of VERIFICATION_DIMENSIONS) {
     const targets: DimensionSummary["targets"] = {};
+    const lastVerified = new Map<string, string>();
     for (const v of ordered.filter((r) => r.dimension === dimension)) {
       const expired = v.outcome === "verified" && v.expiresAt !== undefined && v.expiresAt <= input.at;
-      targets[v.target ?? "*"] = {
+      const key = v.target ?? "*";
+      if (v.outcome === "verified") lastVerified.set(key, v.checkedAt);
+      targets[key] = {
         state: expired ? "expired" : v.outcome,
         checkedAt: v.checkedAt,
         method: v.method,
         verificationId: v.id,
         ...(v.expiresAt ? { expiresAt: v.expiresAt } : {}),
+        // The latest record decides the state; the last pass stays visible after a later failure.
+        ...(lastVerified.has(key) ? { lastVerifiedAt: lastVerified.get(key)! } : {}),
       };
     }
     const states = new Set(Object.values(targets).map((t) => t.state));
@@ -113,6 +119,11 @@ export function summarizeEvidence(input: {
     if (Object.values(s.targets).some((t) => t.state === "verified")) labels.push(VERIFICATION_LABELS[d]);
   }
   if (!VERIFICATION_DIMENSIONS.some((d) => labels.includes(VERIFICATION_LABELS[d]))) labels.push("unverified");
+  // A check of the published contract that ran and did not pass, at its latest attempt.
+  const failedTargets = (["protocol", "capability"] as const).flatMap((d) => Object.entries(dimensions[d].targets).filter(([, t]) => t.state === "failed").map(([target]) => target));
+  if (failedTargets.some((t) => !t.endsWith(":declared-consistency"))) labels.push("verification-failed");
+  // The registered publisher's submission differs from what Search retrieved (a separate question).
+  if (failedTargets.some((t) => t.endsWith(":declared-consistency"))) labels.push("declared-mismatch");
   if (availability === "unavailable") labels.push("unavailable");
   if (input.status === "suspended") labels.push("suspended");
   if (input.status === "retired") labels.push("retired");
