@@ -57,6 +57,11 @@ export interface SearchConfig {
     retrievePerHour: number;
     /** Request body size. */
     maxBodyBytes: number;
+    /**
+     * Days of operational history kept: usage events and federation sync records. Older ones are
+     * deleted by the worker. Evidence (verification, provenance, imports, audit) is never pruned.
+     */
+    historyRetentionDays: number;
   };
   log: "debug" | "info" | "silent";
   /**
@@ -118,7 +123,7 @@ const DEFAULTS: Omit<SearchConfig, "dataDir"> = {
   worker: { concurrency: 4, pollMs: 500 },
   devLoopbackPorts: [],
   dnsServers: [],
-  limits: { requestsPerMinute: 120, ingestRunsPerHour: 20, ingestMaxRequests: 50, browsePerHour: 30, webQueriesPerHour: 100, retrievePerHour: 60, maxBodyBytes: 64 * 1024 },
+  limits: { requestsPerMinute: 120, ingestRunsPerHour: 20, ingestMaxRequests: 50, browsePerHour: 30, webQueriesPerHour: 100, retrievePerHour: 60, maxBodyBytes: 64 * 1024, historyRetentionDays: 7 },
   log: "info",
   web: { timeoutMs: 8000, ratePerSecond: 1, concurrency: 4 },
 };
@@ -232,6 +237,7 @@ const FILE_SCHEMA: Record<string, Rule> = {
       webQueriesPerHour: { t: "int", min: 0, max: 100_000 },
       retrievePerHour: { t: "int", min: 0, max: 100_000 },
       maxBodyBytes: { t: "int", min: 1024, max: 16 * 1024 * 1024 },
+      historyRetentionDays: { t: "int", min: 1, max: 3650 },
     },
   },
   web: {

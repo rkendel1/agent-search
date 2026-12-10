@@ -80,6 +80,16 @@ From the release security audit; each has a regression test that fails on the ea
   the sync then failed on the same page every time. Pages are now also bounded by bytes (1 MiB of
   signed records, at least one record per page). The documented page ceiling is corrected from
   8 MiB to the effective 2 MiB.
+- **Peer sync history showed the oldest syncs once a peer had more than 2 000.** The history read
+  a bounded number of records in insertion order and sorted them afterwards. At the default
+  15-minute interval, after about three weeks `peer syncs` and the operator page stopped showing
+  recent syncs. History is now read newest first by the database.
+- **Operational history grew without bound.** Every API request writes a usage event (about 3 KB
+  of store per request, measured), and every sync writes a sync record. Nothing removed them, and
+  file storage is loaded into memory. They are now kept for `limits.historyRetentionDays` (default
+  7, range 1–3650). The worker deletes older ones every 5 minutes, at most 10 000 of each kind
+  per pass. Hourly budgets read only the last hour and are unaffected. Evidence is not pruned:
+  verification, provenance, imports and audit records.
 
 ### Added
 

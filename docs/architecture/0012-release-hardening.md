@@ -353,7 +353,7 @@ a message naming the setting, and never listen.
 - [CHANGELOG.md](../../CHANGELOG.md): breaking changes for development-build operators,
   security fixes, fixes, additions.
 - [Release notes](../release-notes/0.1.0.md): tested, untested, experimental, unsupported and
-  planned features; 13 known limitations.
+  planned features; 14 known limitations.
 - [SECURITY.md](../../SECURITY.md): private disclosure, supported versions, design boundaries.
 - Versioning, compatibility matrix and supported Node: [compatibility](../operations/compatibility.md).
 - [Release checklist](../operations/release-checklist.md).
@@ -414,6 +414,55 @@ Signing (Slice 10 benchmark, rerun on `74a6db9`; federation code is unchanged si
 | 500 invalid signatures under load | 500 rejected, 0 applied, 0.5 ms each | 500 rejected, 0 applied, 1.75 ms each |
 | Size overhead of a signature | ~160 bytes per record | — |
 
+Service, measured on the real CLI with file storage (`benchmarks/startup-idle.mjs`, raw output
+`startup-idle-cur.json`). The index was empty, so these figures measure the request path, not
+ranking.
+
+| Measure | Value |
+|---|---|
+| `init` | 0.3–0.75 s |
+| `start` until `/readyz` is ok | 0.34–0.67 s |
+| Resident memory at ready / after 30 s idle | 104 / 110 MB |
+| REST search with an API key, limit 50, 2 000 sequential requests | p50 44 ms, p95 59 ms, max 81 ms |
+| Resident memory after those 2 000 requests | 162 MB (not separated from uncollected heap) |
+| Store growth per API request | ~3.4 KB (the durable usage event, through the journal) |
+
+**Finding: key verification dominates the request path.** In-process, 600 searches each took:
+
+| Storage | Search p50 | `/healthz` p50 |
+|---|---|---|
+| memory | 36.5 ms | 0.7 ms |
+| file | 47.9 ms | 0.8 ms |
+
+So the durable write is not the main cost. `@appport/services` 0.23.0 verifies every API key
+with `scryptSync` (45 ms per call on this container) and caches nothing, by its documented design.
+That synchronous work blocks the event loop and caps one API process at about 20–28
+key-authenticated REST requests per second. It is documented as known limitation 14, with the
+mitigation: run more API processes. A verified-key cache in Search would change the security
+design, so it is left for an explicit decision.
+
+**Finding: operational history had no bound. It is now fixed.** Usage events (one per API request)
+and federation sync records (one per sync) were never deleted, and file storage is loaded into
+memory. The fix is now in the code and covered by `retention.test.ts`:
+
+- they are kept for `limits.historyRetentionDays`, default 7;
+- the worker deletes older ones every 5 minutes, at most 10 000 of each kind per pass.
+
+The same test exposed a bug. The peer sync history read 2 000 records in insertion order before
+sorting them, so after about three weeks it showed the oldest syncs. It now reads newest first.
+The test fails on the old code, which returned `syn_01999` where `syn_02599` was expected.
+
+Sizing: the retained usage data is about requests per day × 7 days × 3.4 KB. One API process at
+its ~25 requests per second ceiling would retain about 2.2 million events. Shorten the retention
+for high-traffic installations.
+
+Not pruned, by design, because they are evidence:
+
+- verification records: one per scheduled check, bounded by the verification schedule;
+- provenance;
+- imports;
+- trust and audit history.
+
 Publication and verification scheduling (memory): a gated tick costs 0.0–0.1 ms at 2 000
 publications. A full scan costs 20.7 ms (publications) and 14.2 ms (verification) at 2 000.
 
@@ -437,6 +486,10 @@ Every loop that touches a peer or the network has a fixed bound. The defaults, a
 | Peer request timeout, sync lease | 15 s, 5 min |
 | Search and discover page size | ≤ 50 |
 | Shutdown drain | 30 s, then exit 1 |
+| Request body | 64 KiB (`limits.maxBodyBytes`, 1 KiB–16 MiB); 1.2 MB for publication documents |
+| Requests per key | 120 per minute (`limits.requestsPerMinute`); hourly budgets for ingest, browse, web, retrieve |
+| Operational history (usage events, sync records) | 7 days (`limits.historyRetentionDays`) |
+| Retention work per worker pass | every 5 min, at most 10 000 deleted of each kind |
 
 ## 9. Release-candidate validation script
 
