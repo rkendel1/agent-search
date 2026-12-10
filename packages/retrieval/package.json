@@ -2,7 +2,7 @@
   "name": "@appport/search-retrieval",
   "version": "0.1.0",
   "description": "Isolated, bounded retrieval of explicitly supplied public URLs behind a network-adapter boundary: SSRF protection, connection-time destination pinning, redirect revalidation, size and decompression limits, conditional retrieval and content hashing. Executes nothing.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

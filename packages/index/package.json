@@ -2,7 +2,7 @@
   "name": "@appport/search-index",
   "version": "0.1.0",
   "description": "AppPort Search index: a rebuildable, visibility-partitioned projection of the resource ledger and its query API. The ledger stays authoritative; the index can always be rebuilt from it.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

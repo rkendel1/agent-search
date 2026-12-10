@@ -12,4 +12,4 @@ this one. Use it directly only to embed this layer in your own process.
 - Public API: the exports of `dist/src/index.d.ts`. Compatibility policy:
   [docs/operations/compatibility.md](https://github.com/rkendel1/agent-search/blob/HEAD/docs/operations/compatibility.md).
 
-Apache-2.0.
+MIT.

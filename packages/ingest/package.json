@@ -2,7 +2,7 @@
   "name": "@appport/search-ingest",
   "version": "0.1.0",
   "description": "AppPort Search discovery and ingestion: protocol adapters (AppPort, A2A, MCP Registry, OpenAPI, llms.txt, API catalog, HTML/JSON-LD), bounded discovery rules, durable ingestion jobs on AppPort Services, and publisher registration. Discovers and describes; never invokes.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

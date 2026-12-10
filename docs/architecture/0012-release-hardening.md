@@ -358,9 +358,7 @@ a message naming the setting, and never listen.
 - Versioning, compatibility matrix and supported Node: [compatibility](../operations/compatibility.md).
 - [Release checklist](../operations/release-checklist.md).
 - [Upgrade and migration](../operations/upgrade.md), with tested paths and rollback.
-- License: Apache-2.0, in the root and in every package. **The appendix copyright line is the
-  template text, "Copyright [yyyy] [name of copyright owner]". The maintainer must fill it in
-  before publishing.**
+- License: MIT, in the root and in every package (copyright "AppPort Search contributors").
 
 ## 8. Performance
 
@@ -741,7 +739,6 @@ Section 8, with the raw data in `benchmarks/release-0.1.0/`.
   - `v0.1.0-rc.1` on the final commit of this branch;
   - `v0.1.0` after approval, then `npm run publish:packages`.
 - Before publishing:
-  - fill in the LICENSE appendix copyright line;
   - add the `NPM_TOKEN` secret and the `npm-publish` environment with required reviewers;
   - approve merging the branch, or publishing from it.
 

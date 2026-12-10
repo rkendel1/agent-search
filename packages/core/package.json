@@ -2,7 +2,7 @@
   "name": "@appport/search-core",
   "version": "0.1.0",
   "description": "AppPort Search resource ledger: durable resource identity, observations, provenance, relationships and verification evidence.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

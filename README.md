@@ -320,4 +320,4 @@ Design history and decisions are in [`docs/architecture/`](docs/architecture) an
 
 ## License
 
-[Apache-2.0](LICENSE).
+[MIT](LICENSE).
