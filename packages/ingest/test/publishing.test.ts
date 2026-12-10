@@ -251,7 +251,12 @@ test("an MCP tool list attaches to a known server and never creates one", async 
   await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-tools", body: tools, url: endpoint }), code("NOT_FOUND"));
   assert.equal((await ledger.listResources()).resources.length, 0, "nothing was written");
   const serverJson = JSON.stringify({ name: "io.example/weather", description: "Weather tools.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] });
-  const server = await publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson });
+  // Without the document's URL, its endpoint is a declaration only: it identifies nothing.
+  await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson }), code("INVALID_INPUT"));
+  // A server.json on another origin cannot claim weather.example's endpoint either.
+  await assert.rejects(publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson, url: "https://elsewhere.example/server.json" }), code("INVALID_INPUT"));
+  assert.equal((await ledger.listResources()).resources.length, 0, "nothing was written");
+  const server = await publishing.submitDocument(session, { adapter: "mcp-server-json", body: serverJson, url: "https://weather.example/server.json" });
   const attached = await publishing.submitDocument(session, { adapter: "mcp-tools", body: tools, url: endpoint });
   assert.equal(attached.resourceId, server.resourceId, "the tools attach to the existing server");
   assert.equal(attached.capabilities.length, 1);
@@ -264,7 +269,7 @@ test("a publisher's complete MCP tool list retires a tool it drops; a partial pa
   const { publishing, ledger } = stack();
   const { session, publisher } = await enroll(publishing, "Weather Co");
   const endpoint = "https://weather.example/mcp";
-  await publishing.submitDocument(session, { adapter: "mcp-server-json", body: JSON.stringify({ name: "io.example/weather", description: "Weather.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] }) });
+  await publishing.submitDocument(session, { adapter: "mcp-server-json", body: JSON.stringify({ name: "io.example/weather", description: "Weather.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] }), url: "https://weather.example/server.json" });
   const tool = (name: string) => ({ name, description: `${name} tool.`, inputSchema: { type: "object", properties: { city: { type: "string" } } } });
   const both = await publishing.submitDocument(session, { adapter: "mcp-tools", body: JSON.stringify({ tools: [tool("forecast"), tool("alerts")] }), url: endpoint });
   const [forecast, alerts] = both.capabilities.map((c) => c.resourceId!);

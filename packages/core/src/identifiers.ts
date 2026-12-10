@@ -106,6 +106,11 @@ export function normalizeIdentifier(input: IdentifierInput): IdentifierInput {
     case "did":
     case "publisher-ref":
       return { scheme, value: input.value.trim() };
+    case "federation-ref": {
+      const v = input.value.trim();
+      if (!/^net_[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_.:-]{1,200}$/.test(v)) throw new InvalidIdentifierError(input, "a federation-ref is <network id>/<resource id>");
+      return { scheme, value: v };
+    }
     default:
       return { scheme, value: input.value.trim() };
   }
@@ -177,4 +182,65 @@ export function newId(prefix: string, now: Date = new Date()): string {
     counter = 0;
   }
   return `${prefix}_${ms.toString(36).padStart(9, "0")}${counter.toString(36).padStart(4, "0")}${randomBytes(8).toString("hex")}`;
+}
+
+/**
+ * Who may speak for an observation: what its caller actually retrieved it from, never what
+ * the content says. `origins` are the origins the content was retrieved from (after
+ * redirects); `publisherId` a registered publisher submitting its own document;
+ * `networkId` a federated Search network describing its own records.
+ */
+export interface Authority {
+  origins?: readonly string[];
+  publisherId?: string;
+  networkId?: string;
+}
+
+/**
+ * The authority an identifier belongs to, as a comparable key, or null when nothing can
+ * speak for it (did, doi). Deterministic and content-independent:
+ *  - URL schemes, capability-ref, appport-origin: "origin:<scheme://host[:port]>";
+ *  - mcp-registry-name: "host:<registry host>" (its first path segment);
+ *  - publisher-ref: "publisher:<id>" (its first path segment);
+ *  - federation-ref: "network:<id>".
+ */
+export function identifierAuthority(id: IdentifierInput): string | null {
+  switch (id.scheme) {
+    case "publisher-ref":
+      return `publisher:${id.value.split("/")[0]}`;
+    case "federation-ref":
+      return `network:${id.value.split("/")[0]}`;
+    case "mcp-registry-name":
+      return `host:${id.value.split("/")[0]!.toLowerCase()}`;
+    case "did":
+    case "doi":
+    case "hostname":
+    case "name":
+      return null;
+    default:
+      try {
+        return `origin:${new URL(id.value).origin}`;
+      } catch {
+        return null;
+      }
+  }
+}
+
+/** The keys an authority may speak for. */
+export function authorityKeys(authority: Authority): Set<string> {
+  const keys = new Set<string>();
+  for (const o of authority.origins ?? []) {
+    const origin = normalizeOrigin(o);
+    keys.add(`origin:${origin}`);
+    keys.add(`host:${new URL(origin).host}`);
+  }
+  if (authority.publisherId) keys.add(`publisher:${authority.publisherId}`);
+  if (authority.networkId) keys.add(`network:${authority.networkId}`);
+  return keys;
+}
+
+/** Whether an identifier is within an authority. */
+export function withinAuthority(id: IdentifierInput, keys: ReadonlySet<string>): boolean {
+  const a = identifierAuthority(id);
+  return a !== null && keys.has(a);
 }

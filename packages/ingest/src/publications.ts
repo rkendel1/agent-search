@@ -891,7 +891,7 @@ export class PublicationService {
   async #startRun(rec: PublicationRecord) {
     const seed = rec.protocol === "appport" ? { kind: "appport" as const, url: rec.origin } : { kind: "document" as const, url: rec.canonicalUrl, adapter: rec.source.adapter };
     // Bounded: this one document (AppPort discovery counts 3), no follow-ups.
-    return this.#discovery.startRun({ seeds: [seed], visibility: visibilityOfScope(rec.scope), policy: { maxRequests: 4, perHostRequests: 4, maxHosts: 1, maxDepth: 0, followUps: [], maxAttempts: 3 } });
+    return this.#discovery.startRun({ seeds: [seed], visibility: visibilityOfScope(rec.scope), policy: { maxRequests: 4, perHostRequests: 4, maxHosts: 1, maxDepth: 0, followUps: [], maxAttempts: 3, sameOriginRedirects: true } });
   }
 
   async #finishPublish(actor: Actor, rec: PublicationRecord & { __version?: number }, resourceId: string): Promise<PublicationView> {

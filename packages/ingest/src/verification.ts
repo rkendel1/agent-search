@@ -464,7 +464,7 @@ export class VerificationService {
 
   #startRun(s: Pick<VerificationSchedule, "seed" | "scopeKey">): Promise<DiscoveryRun> {
     // Bounded exactly like a publication refresh: one descriptor (AppPort counts 3), one host, no follow-ups.
-    return this.#discovery.startRun({ seeds: [s.seed], visibility: visibilityOfScope(s.scopeKey), policy: { maxRequests: 4, perHostRequests: 4, maxHosts: 1, maxDepth: 0, followUps: [], maxAttempts: this.limits.maxAttempts } });
+    return this.#discovery.startRun({ seeds: [s.seed], visibility: visibilityOfScope(s.scopeKey), policy: { maxRequests: 4, perHostRequests: 4, maxHosts: 1, maxDepth: 0, followUps: [], maxAttempts: this.limits.maxAttempts, sameOriginRedirects: true } });
   }
 
   async #settleRun(s: VerificationSchedule & { __version: number }): Promise<boolean> {
@@ -558,6 +558,7 @@ export class VerificationService {
       const category = outcome?.error?.category ?? "failed";
       const swagger = (outcome?.findings ?? []).some((f) => f.code === "openapi.swagger2-unsupported");
       if (swagger) decision = { outcome: "unverifiable", failure: { category: "unsupported-version", detail: "Swagger 2.0 is not supported; only OpenAPI 3.0/3.1 documents are checked" } };
+      else if (category === "redirect-blocked") decision = { outcome: "failed", failure: { category: "cross-origin-redirect", detail: `the description at ${s.url} redirected off its origin; the check refuses to follow it (${outcome?.error?.message?.slice(0, 200) ?? "redirect-blocked"})` } };
       else if (DESTINATION_REFUSALS.has(category)) decision = { outcome: "inconclusive", failure: { category: "destination-refused", detail: outcome?.error?.message?.slice(0, 300) ?? category } };
       else decision = { outcome: "failed", failure: { category, detail: outcome?.error?.message?.slice(0, 300) ?? "" } };
     } else decision = { outcome: "inconclusive", failure: { category: "run-incomplete", detail: `the check's run ended with task status ${status}` } };

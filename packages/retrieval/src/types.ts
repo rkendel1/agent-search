@@ -20,6 +20,12 @@ export interface RetrievalRequest {
   conditional?: { etag?: string; lastModified?: string };
   /** Per-request overrides of the adapter's limits (never above the adapter's maximums). */
   limits?: Partial<RetrievalLimits>;
+  /**
+   * An Authorization header value for an explicitly configured endpoint (a federation peer).
+   * Sending one forces same-origin redirects: a credential never follows a redirect to
+   * another origin. Never recorded in results, evidence or logs.
+   */
+  authorization?: string;
   signal?: AbortSignal;
 }
 

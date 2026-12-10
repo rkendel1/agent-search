@@ -56,6 +56,11 @@ export const STRONG_SCHEMES = [
    * fragment is part of the identity.
    */
   "capability-ref",
+  /**
+   * A resource as another Search network identifies it: "<network id>/<that network's
+   * resource id>". Bound to that network: only an import from it can claim one.
+   */
+  "federation-ref",
 ] as const;
 export const WEAK_SCHEMES = ["hostname", "name"] as const;
 export type StrongScheme = (typeof STRONG_SCHEMES)[number];
@@ -106,7 +111,8 @@ export type SourceKind =
   | "search-provider" // a purchased/third-party discovery provider
   | "directory" // a public agent/API directory
   | "protocol-probe" // read-only protocol introspection (A2A card fetch, MCP tools/list)
-  | "operator"; // an AppPort Search operator action
+  | "operator" // an AppPort Search operator action
+  | "federation"; // another Search network, through a registered peer (its descriptions, never its evidence)
 
 export interface SourceRef {
   kind: SourceKind;
@@ -244,6 +250,13 @@ export interface ObservationRecord {
   scopeKey: string;
   resourceType: ResourceType;
   identifiers: IdentifierInput[];
+  /**
+   * Strong identifiers the content declared outside the observation's authority. Kept as
+   * provenance; they never resolve to, attach to or claim a resource.
+   */
+  declaredIdentifiers?: IdentifierInput[];
+  /** The authority the caller asserted (what it actually retrieved from), when it did. */
+  authority?: { origins?: string[]; publisherId?: string; networkId?: string };
   basis: StatementBasis;
   observedAt: string;
   retrievedAt: string;

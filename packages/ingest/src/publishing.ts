@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   LedgerError,
+  authorityKeys,
+  withinAuthority,
   type IdentifierInput,
   type ObservationInput,
   type PublisherRecord,
@@ -231,6 +233,15 @@ export class PublishingService {
     // A complete document replaces what this publisher's documents advertised for the resource.
     const sourceKey = `publisher:${session.publisher.id}`;
     const viewer = this.#viewer(session);
+    // The document speaks for its URL's origin (proven before publishing, by the publication
+    // service) and for the publisher's own references; nothing it declares beyond that
+    // identifies anything.
+    const authority = { ...(input.url ? { origins: [new URL(input.url).origin] } : {}), publisherId: session.publisher.id };
+    const keys = authorityKeys(authority);
+    if (output.primary) {
+      const ids = output.primary.identifiers.filter((i) => withinAuthority(i, keys));
+      output.primary = ids.length ? { ...output.primary, identifiers: ids } : undefined;
+    }
     const target = output.complete === true ? output.primary : undefined;
     const before = target ? (await advertisedBy(this.#ledger, viewer, target, sourceKey)).ids : new Set<string>();
     let primaryResult: { resourceId: string; observationId: string; registered: boolean } | undefined;
@@ -240,7 +251,7 @@ export class PublishingService {
       try {
         const r = await this.#ledger.observe(
           { ...obs.input, ...(input.idempotencyKey ? { idempotencyKey: `submit:${session.publisher.id}:${input.idempotencyKey}:${i}` } : {}) },
-          { ...(registrable ? { registrant: session.publisher.id } : {}), ...(obs.requireExisting ? { requireExisting: true } : {}) },
+          { ...(registrable ? { registrant: session.publisher.id } : {}), ...(obs.requireExisting ? { requireExisting: true } : {}), authority },
         );
         if (i === 0) {
           if (!r.resourceId) throw new PublishingError("INVALID_INPUT", "the document's identifiers match more than one existing resource", { conflictCandidates: r.conflictCandidates });
@@ -254,6 +265,13 @@ export class PublishingService {
         }
         if (i === 0 && obs.requireExisting && error instanceof LedgerError && error.code === "NOT_FOUND") {
           throw new PublishingError("NOT_FOUND", "the document describes a resource Search does not know yet; publish or register it first (for MCP tools: the server's server.json)");
+        }
+        if (error instanceof LedgerError && error.code === "INVALID_INPUT" && i > 0) {
+          findings.push({ severity: "warning", code: "publish.outside-authority", message: error.message.slice(0, 300), path: `/observations/${i}` });
+          continue;
+        }
+        if (error instanceof LedgerError && error.code === "INVALID_INPUT" && i === 0) {
+          throw new PublishingError("INVALID_INPUT", `the document does not identify a resource at its own origin: ${error.message.slice(0, 300)}`);
         }
         const f = forbidden(error);
         if (!f) throw error;
