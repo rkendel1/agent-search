@@ -162,8 +162,11 @@ A conforming receiver:
    - a record over 256 KiB;
    - more than 100 claims or more than 200 capabilities.
 
-   A page over 8 MiB, or a response that is not JSON, fails the sync without advancing the
-   cursor.
+   A page over 2 MiB (retrieval's response ceiling), or a response that is not JSON, fails the
+   sync without advancing the cursor. A serving installation therefore bounds each page by bytes
+   as well as by count. It stops before the signed records exceed 1 MiB, always serves at least
+   one record, and sets `hasMore`. Exported records are trimmed to 256 KiB, so every page stays
+   under the receiver's ceiling.
 3. Records an import as **its own resource**, identified by `federation-ref:
    <networkId>/<remote resource id>`, under the authority of that network only:
    - it never attaches to, claims or alters a local resource or publisher;

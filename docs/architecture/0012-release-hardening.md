@@ -100,3 +100,189 @@ Checked with `npm view` on 2026-12-10.
 6. The UI federation flow has no committed automated test.
 7. The final Slice 10 commit (`b3a0d01`) has no full clean-clone run.
 8. There is no upgrade test from earlier data.
+
+## 1. Signing-key persistence and shared-database identity
+
+### 1.1 Authority
+
+- **The database is authoritative for the network identity.** One insert-if-absent network
+  record. The identity document is written with `ifVersion`, and every other network-record
+  write now goes through the same conditional path (`#updateNetwork`, audit 6).
+- **Key custody is authoritative for private keys only, and is bound to one network.**
+  - `FileKeyCustody.claim(networkId)` binds an unbound file and refuses a file bound to another
+    network (`foreign`).
+  - A key under the current kid that does not match the identity's public key is `mismatch`.
+  - A file readable by group or others, a non-regular file, or unparsable content is
+    `unavailable`.
+  - Writes are atomic (temp file, fsync, rename) under a cross-process lock.
+- **Nothing regenerates silently.** A process that loses the identity-creation race removes its
+  unpublished key. Only `rotate`, `compromise` and `recover` (the last refused unless the state
+  is `missing`) install keys, and each is recorded in key history.
+- **Fail closed, with a diagnostic.**
+  - `start` and `worker` refuse to run on `foreign`, `mismatch` and `unavailable`, and warn on
+    `missing`.
+  - `/readyz` reports `checks.signing`.
+  - Signed federation answers 503 with `federation.SIGNING_KEY_MISSING`, `KEY_MISMATCH`,
+    `KEY_CUSTODY_FOREIGN` or `KEY_CUSTODY_UNAVAILABLE`. Each message names the file and the fix.
+
+### 1.2 The seven required tests
+
+All use real `start` processes on one data directory, except where marked.
+
+| # | Required | Test | Result |
+|---|---|---|---|
+| 1 | simultaneous initialization | `shared-identity.test.ts` "1-2" (concurrent `start` of fresh processes) | tested: one network id, one current key, no orphan key |
+| 2 | both observe the same identity | same test: each process's `/v1/admin/federation/signing` | tested |
+| 3 | one process loses key-file access | "3: a process that loses its key file mid-run…" | tested: it stops signing at once (503, `missing`), the others keep signing, and it recovers when the file is restored |
+| 4 | mismatched key | "4-6" (mismatch) and `key-custody.test.ts` | tested: `start` refuses (exit 1); nothing is signed |
+| 5 | different data directory, same DB | "3, 5" (separate key file on a shared database) | tested: `missing` with an actionable message; no stray key; signing resumes when pointed at the shared file |
+| 6 | attempt to initialize a second identity | "4-6" (`init` again; a foreign key file) | tested: the existing identity is kept; a foreign file is refused, unchanged |
+| 7 | rotation with several processes | "7" (rotation through one process) | tested: every process signs with the new key at its next signature; a process holding a stale copy reports `missing` |
+
+Topologies, states and recovery: [keys and identity](../operations/keys-and-identity.md).
+
+**Not tested:** several hosts on a remote FeltDB (remote storage is untested). The custody rules
+that host would rely on are tested on one host.
+
+## 2. Security audit
+
+### 2.1 Method
+
+1. Code-level review of the federation receiver, the feed, key custody, the HTTP and AppPort
+   bindings, retrieval and configuration.
+2. Each suspected defect was reproduced with a script against the built code before it was
+   fixed.
+3. Each fix has a regression test that **fails on the pre-fix code and passes after it**. This
+   was checked by swapping the old source in: 7/7 ingest regressions failed on `fea4729`, and the
+   operator-page marker test failed on the old `http.ts`.
+
+### 2.2 Findings fixed
+
+| # | Finding | Severity | Fix | Test |
+|---|---|---|---|---|
+| 1 | A peer could retract the receiver's own `federation.*` statements by sending and then dropping those keys, so its imports read as local resources | high (provenance integrity) | prior-claim retraction ignores non-exported predicates | audit 1 |
+| 2 | A replayed, validly signed record older than an applied tombstone resurrected the publication | high | tombstones keep `updatedAt`; older active records are `replayed-or-stale` | audit 2 |
+| 3 | Downgrade to unsigned was possible while a peer key was trusted but nothing signed had yet been applied | high | downgrade detection keyed on any trusted key | audit 3 |
+| 4 | `legacyUnsigned: quarantine` applied records under an automatic policy | medium | quarantine forces review | audit 4; signing test updated to the documented semantics |
+| 5 | Re-adding a removed peer re-trusted a compromised key by fingerprint | high | refused for any key no longer trusted | audit 5 |
+| 6 | Lost update on the network record: a rename or epoch reset could revert a key compromise | high | all writes conditional (`#updateNetwork`, 8 retries) | audit 6 |
+| 7 | The public info endpoint revealed the key file path when signing was unavailable | low | generic public detail; the operator sees the specifics | audit 7 |
+| 8 | A client could assert the operator-page marker on the AppPort binding and use an operator key from a page | medium | per-process random server token, set only for matched REST routes | audit 8 |
+| 9 | Large records could exceed the receiver's 2 MiB page ceiling, so a peer's sync failed on the same page forever | medium (availability) | serving pages bounded by bytes (1 MiB) as well as count | audit 9 |
+| 10 | FeltDB opens an unreadable snapshot as an empty database and drops the journal: silent loss and a new network identity | high (durability, identity) | Search refuses such a directory before opening it (upstream behavior unchanged) | operations "damaged storage" |
+| 11 | `secrets.json` permissions were set on write but never checked; a corrupt file threw a raw error | low | checked on read; refused with the fix named; never regenerated | config-validation |
+
+### 2.3 Reviewed and accepted (documented, not fixed)
+
+Listed with reasons as known limitations 1–9 in the
+[release notes](../release-notes/0.1.0.md#known-limitations).
+
+Nothing on that list lets a peer or a client gain authority:
+
+- the one-URL verification fetch of a peer-named canonical URL;
+- `protocol-verified` with inconclusive consistency;
+- plain-http peers;
+- the loopback breadth of dev ports;
+- the web provider `baseUrl`;
+- no per-peer quota;
+- in-process library callers;
+- operator merge of imports;
+- the same-`updatedAt` flip-flop.
+
+### 2.4 Properties re-checked
+
+These held in review and have tests:
+
+- discovery is not authorization;
+- no credentials to discovered endpoints;
+- invalid signatures never fall back to unsigned;
+- a known key is never silently replaced;
+- private keys never displayed (S13; checked in UI, CLI, API and log outputs);
+- API-key secrets shown once;
+- SSRF and redirect-identity protection in retrieval.
+
+## 4. Configuration and operations
+
+### 4.1 Configuration
+
+Inventory, classification and every validation rule:
+[configuration](../operations/configuration.md).
+
+`config-validation.test.ts` drives the real CLI through 18 refused configurations (unknown keys,
+types, ranges, secrets, URLs, six contradictions) plus valid ones. Each refusal must exit 1, with
+a message naming the setting, and never listen.
+
+### 4.2 Operational behavior
+
+| Behavior | Evidence |
+|---|---|
+| Graceful shutdown with work in flight | `operations.test.ts`: SIGTERM while a retrieval is in flight; the worker drains and the process exits 0; after a restart the run completes |
+| Bounded shutdown | 30 s, then exit 1 (code; the hang path is not exercised by a test) |
+| Restart during work / sync | the above; ingest "interrupted page is re-read after restart"; search "restart: B's peers, cursor, imports and history survive" |
+| Damaged storage | `operations.test.ts`: unreadable snapshot, missing snapshot, corrupt journal record, torn journal tail. Refused or recovered; files unchanged when refused |
+| Storage unavailable | remote FeltDB unreachable: startup refused, names the URL, nothing served (tested). Remote storage otherwise untested |
+| Backup and restore | `operations.test.ts`: offline copy restores identity, key and API keys; without the key file: identity kept, `missing`, no key generated |
+| Health and readiness | `/healthz`, `/readyz` with storage, index, worker and signing checks (existing tests + this release) |
+
+## 5. Packaging
+
+- `npm run pack:smoke` (`scripts/pack-smoke.mjs`, run inside `release:check`) does the following:
+  1. packs all seven packages;
+  2. installs the tarballs into a new consumer project outside the repository, with registry
+     dependencies only, and checks nothing resolves to the source checkout;
+  3. imports nine entry points and the UI export;
+  4. typechecks a strict TypeScript consumer;
+  5. runs the installed CLI (`help`, `version`);
+  6. initializes two installations;
+  7. publishes through the HTTP ownership challenge;
+  8. runs local verification;
+  9. federates A → B with a pinned fingerprint and checks for `valid-current`;
+  10. restarts both and checks identity, key, import, verification and search.
+- `npm run publish:packages` (`scripts/publish-packages.mjs`):
+  - checks Node, the clean tree, equal versions, exact internal pins, `private` absent and
+    `publishConfig.access`;
+  - builds;
+  - checks each tarball against a file allowlist, plus its exports and bin;
+  - runs `npm whoami`;
+  - publishes in dependency order, skips versions already on npm, and checks each with
+    `npm view`;
+  - uses `--tag next` for prereleases.
+
+  The token comes from `NPM_TOKEN` or `.env.local` (gitignored). It reaches npm through a
+  temporary userconfig that contains the literal `${NPM_TOKEN}`, so it is never written to disk,
+  printed or passed on a command line. A `--dry-run` passed for all seven packages.
+- `.github/workflows/publish.yml`: manual only, `dry_run` defaults to true, `npm-publish`
+  environment (add required reviewers), `NPM_TOKEN` secret. It runs `release:check` before
+  publishing.
+- Package names: all seven `@appport/search*` names are unregistered on npm (404). The
+  `@appport` scope belongs to the maintainer's npm account.
+
+## 6. API and compatibility
+
+- Policy and matrix: [compatibility](../operations/compatibility.md).
+- `contract.test.ts` pins this surface against `test/fixtures/contract-surface.json`:
+  - 64 REST routes;
+  - 63 AppPort capabilities, by name, versions, kind, effect, authorization, idempotency and
+    schema digests;
+  - the CLI help, with 38 commands;
+  - 22 environment variables;
+  - every export of the nine entry points.
+- Federation test vectors fix the following, and check that tampering with any signed field
+  fails verification while the feed position (`sequence`) is unsigned:
+  - an Ed25519 key from a public seed;
+  - a record with Unicode, numbers and arrays;
+  - canonical bytes, digest, signature, kid and fingerprint.
+
+## 7. Release documentation
+
+- [CHANGELOG.md](../../CHANGELOG.md): breaking changes for development-build operators,
+  security fixes, fixes, additions.
+- [Release notes](../release-notes/0.1.0.md): tested, untested, experimental, unsupported and
+  planned features; 13 known limitations.
+- [SECURITY.md](../../SECURITY.md): private disclosure, supported versions, design boundaries.
+- Versioning, compatibility matrix and supported Node: [compatibility](../operations/compatibility.md).
+- [Release checklist](../operations/release-checklist.md).
+- [Upgrade and migration](../operations/upgrade.md), with tested paths and rollback.
+- License: Apache-2.0, in the root and in every package. **The appendix copyright line is the
+  template text, "Copyright [yyyy] [name of copyright owner]". The maintainer must fill it in
+  before publishing.**

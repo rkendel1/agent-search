@@ -231,3 +231,36 @@ test("audit 7: the public federation info never reveals the key file location or
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("audit 9: pages are bounded by bytes as well as records, so large records never exceed a receiver's response cap", async () => {
+  const ledger = new ResourceLedger({ path: "memory", namespace: ns() });
+  const feed = new FederationFeed({ ledger, custody: new MemoryKeyCustody(), limits: { settleMs: 0 } });
+  const ids: string[] = [];
+  for (let i = 0; i < 30; i++) {
+    const url = `https://big${i}.example/.well-known/agent-card.json`;
+    const statements = Array.from({ length: 10 }, (_, k) => ({ predicate: `detail.${k}`, value: "x".repeat(10_000) }));
+    const resourceId = (await ledger.observe({ source: { kind: "crawler", id: "c", adapter: "a2a-agent-card", adapterVersion: "1" }, network: "web", visibility: { scope: "public" }, resourceType: "agent", identifiers: [{ scheme: "a2a-agent-card", value: url }], basis: "observed", observedAt: new Date().toISOString(), statements: [{ predicate: "name", value: `Big ${i}` }, ...statements] } as never)).resourceId!;
+    const id = `pbl_${i.toString(16).padStart(24, "0")}`;
+    const r = { id, publisherId: "pub_x", protocol: "a2a", canonicalUrl: url, origin: `https://big${i}.example`, host: `big${i}.example`, scope: "public", source: { type: "url", adapter: "a2a-agent-card" }, endpoints: [], state: "published", resourceId, refresh: { intervalMs: 1, consecutiveFailures: 0 }, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: `2026-01-01T00:00:${String(i).padStart(2, "0")}.000Z` };
+    await ledger.db.collection("publications").insert(r as never, id);
+    await feed.touch(r as never);
+    ids.push(id);
+  }
+  const seen: string[] = [];
+  let cursor: string | undefined;
+  let pages = 0;
+  for (;;) {
+    const page = await feed.changes({ limit: 50, ...(cursor ? { cursor } : {}) });
+    const bytes = Buffer.byteLength(JSON.stringify(page));
+    assert.ok(bytes < 1.5 * 1024 * 1024, `page ${pages} is ${bytes} bytes`);
+    assert.ok(page.records.length >= 1 || !page.hasMore, "a page that has more always carries at least one record");
+    seen.push(...page.records.map((r) => r.id));
+    pages++;
+    cursor = page.cursor;
+    if (!page.hasMore) break;
+    assert.ok(pages < 40, "terminates");
+  }
+  assert.ok(pages > 1, "the byte budget split the feed into several pages");
+  assert.deepEqual([...seen].sort(), [...ids].sort(), "every record exactly once");
+  assert.equal(new Set(seen).size, seen.length, "no duplicates");
+});
