@@ -1,6 +1,6 @@
 # Slice 9 — Federated Search Network
 
-Status: implementation on branch `claude/slice-9-federation`, starting from Slice 8
+Status: implemented and tested on branch `claude/slice-9-federation`, starting from Slice 8
 (`9ea4a55` implementation, `eb3665d` verification record, on `claude/slice-8-verification`).
 Not merged, published or deployed. Slice 8 is not merged either; this branch builds on it.
 
@@ -177,7 +177,7 @@ Records carry a content `revision`. Tombstones carry `lifecycle: withdrawn`.
 
 ## 5. Files changed
 
-`git diff --stat eb3665d..HEAD` (before this report): 43 files, +4490 / −48.
+`git diff --stat eb3665d..1e81105`: 44 files changed, +4,776 / −49.
 
 | Area | Files |
 |---|---|
@@ -206,14 +206,7 @@ Records carry a content `revision`. Tombstones carry `lifecycle: withdrawn`.
 
 | Suite | Result |
 |---|---|
-| Full `npm test` on `6cf2213` (all 7 packages) | **282 tests: 280 pass, 0 fail, 2 skipped**. The skips are the opt-in AuthBoundry conformance test and the browser test skipped since Slice 8. |
-| `core` | 40/40 |
-| `retrieval` | 13/13 |
-| `ingest` | 79/79 (identity 5, federation security 10) |
-| `index` | 20/20 |
-| `browser` | 12/13, 1 skipped |
-| `web` | 20/20 |
-| `search` | 96/97, 1 skipped (two-installation 10, CLI 2) |
+| Full `npm test`, clean clone of `1e81105` (section 10) | **283 tests: 281 pass, 0 fail, 2 skipped**. ingest 80 (identity 5, federation security 10, publishing 12); search 97 (two-installation 10, CLI 2). |
 | Repeats | Ingest federation, identity and publishing tests: 3 × 27/27. Two-installation tests: 8 consecutive runs of 10/10 after the race fix below. CLI tests: 3 × 2/2. |
 | AuthBoundry conformance (`AUTHBOUNDRY_CHECKOUT=/home/user/authboundry`) | 10/10 |
 | Real-browser check of `/ui/federation` against two CLI-started installations | add peer, enable, sync, review shown and approved, sync history, remove. No page errors. CSP set. |
@@ -314,7 +307,22 @@ thousands of publications was not measured.
 
 ## 10. Clean clone
 
-CLEAN_CLONE_PLACEHOLDER
+Fresh `git clone --branch claude/slice-9-federation` of the pushed branch at `1e81105`, then
+`npm ci` (Node v24.22.3; 0 vulnerabilities) and `npm test`:
+
+| Package | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|
+| core | 40 | 40 | 0 | 0 |
+| retrieval | 13 | 13 | 0 | 0 |
+| ingest | 80 | 80 | 0 | 0 |
+| index | 20 | 20 | 0 | 0 |
+| browser | 13 | 12 | 0 | 1 |
+| web | 20 | 20 | 0 | 0 |
+| search | 97 | 96 | 0 | 1 |
+| **Total** | **283** | **281** | **0** | **2** |
+
+Exit code 0. The skips are the opt-in AuthBoundry conformance test (run separately: 10/10)
+and the browser-package test skipped since Slice 8.
 
 ## 11. Implemented vs designed-only
 
@@ -360,4 +368,12 @@ CLEAN_CLONE_PLACEHOLDER
 Branch `claude/slice-9-federation`, from `eb3665d` (Slice 8 report, branch
 `claude/slice-8-verification`). Not merged, published or deployed.
 
-COMMITS_PLACEHOLDER
+| Commit | What |
+|---|---|
+| `c97f5ea` | Bind recorded identity to the origin content was retrieved from (security prerequisite) |
+| `c867936` | Federated discovery between independently operated installations |
+| `6cf2213` | Federation operations (UI, `reset-feed`), backlog draining, benchmarks and docs |
+| `1e81105` | Provenance in the search page, capability publisher statement, test race fix, report |
+| (this commit) | Report: clean clone and commit list |
+
+Nothing was merged, published to npm, deployed, or pushed to any other branch or repository.
