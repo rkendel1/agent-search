@@ -10,6 +10,7 @@
   p.lead { color: #5b6475; margin: 0 0 16px; }
   #key-form { display: flex; gap: 8px; margin-bottom: 16px; }
   #key-form input { flex: 1; padding: 8px 10px; border: 1px solid #c5cbd6; border-radius: 6px; font: inherit; }
+  #key-form select { padding: 8px; border: 1px solid #c5cbd6; border-radius: 6px; font: inherit; }
   #key-form button { padding: 8px 14px; border-radius: 6px; border: 1px solid #c5cbd6; background: #fff; font: inherit; cursor: pointer; }
   code { background: #f2f4f8; padding: 1px 4px; border-radius: 4px; }
 </style>
@@ -17,7 +18,7 @@
 <body>
 <h1>AppPort Search</h1>
 <p class="lead">Searches what this instance has recorded. Paste a browser key for this page's origin (created with <code>appport-search key create --name ui --origin &lt;this origin&gt;</code>, or printed by <code>init</code>). The key stays in this tab's memory only.</p>
-<form id="key-form"><input id="key" type="password" autocomplete="off" placeholder="app_live_…" aria-label="API key"><button type="submit">Use key</button></form>
+<form id="key-form"><input id="key" type="password" autocomplete="off" placeholder="app_live_…" aria-label="API key"><select id="mode" aria-label="Search mode"><option value="">Everything</option><option value="capabilities">Capabilities</option></select><button type="submit">Use key</button></form>
 <div id="search"></div>
 <script src="/ui/appport-search.js"></script>
 <script src="/ui/demo.js"></script>

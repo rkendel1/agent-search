@@ -115,6 +115,7 @@ function normalizeServer(
       "registry.publishedAt": official ? str(official["publishedAt"], 50) : undefined,
       "registry.updatedAt": official ? str(official["updatedAt"], 50) : undefined,
       "registry.isLatest": official && typeof official["isLatest"] === "boolean" ? official["isLatest"] : undefined,
+      native: { protocol: "mcp", kind: "server", id: name, ...(schema ? { serverJsonSchema: schema } : {}), ...(registry ? { registry } : {}), ...(context.url ? { document: context.url } : {}), documentVersion: version },
     }),
     { relationships, protocol: { name: "mcp", ...(schema ? { version: schema.match(/schemas\/([0-9-]+)\//)?.[1] ?? schema } : {}) } },
   );
@@ -124,7 +125,7 @@ function normalizeServer(
 
 export const mcpRegistryAdapter: DocumentAdapter = {
   id: "mcp-registry",
-  version: "0.1.0",
+  version: "0.2.0",
   accept: ["application/json"],
   retainOriginal: false,
   parse(body: Uint8Array, context: DocumentContext): AdapterOutput {
@@ -167,7 +168,7 @@ export const mcpRegistryAdapter: DocumentAdapter = {
 
 export const mcpServerJsonAdapter: DocumentAdapter = {
   id: "mcp-server-json",
-  version: "0.1.0",
+  version: "0.2.0",
   accept: ["application/json"],
   retainOriginal: true,
   parse(body: Uint8Array, context: DocumentContext): AdapterOutput {

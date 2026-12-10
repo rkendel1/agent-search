@@ -13,6 +13,7 @@ import {
 } from "@appport/search-core";
 import type { Retriever } from "@appport/search-retrieval";
 import { DOCUMENT_ADAPTERS, type Finding } from "./adapters/index.js";
+import { advertisedBy, reconcileAdvertised, type ReconcileResult } from "./reconcile.js";
 import type { AppPortServices } from "./pipeline.js";
 
 /**
@@ -208,7 +209,7 @@ export class PublishingService {
    * parsed by the same adapter the crawler uses and recorded as the publisher's declaration.
    * The submitted body is not fetched from anywhere and nothing it names is contacted.
    */
-  async submitDocument(session: PublisherSession, input: { adapter: string; body: Uint8Array | string; url?: string; idempotencyKey?: string }): Promise<PublishResult & { status: string }> {
+  async submitDocument(session: PublisherSession, input: { adapter: string; body: Uint8Array | string; url?: string; idempotencyKey?: string }): Promise<PublishResult & { status: string; lifecycle?: ReconcileResult }> {
     this.#require(session);
     if (!SUBMITTABLE.has(input.adapter)) throw new PublishingError("INVALID_INPUT", `documents of type ${input.adapter} cannot be submitted`);
     const adapter = DOCUMENT_ADAPTERS[input.adapter]!;
@@ -227,6 +228,11 @@ export class PublishingService {
       throw new PublishingError("INVALID_INPUT", "the document is not valid", { findings: output.findings });
     }
     const findings = [...output.findings];
+    // A complete document replaces what this publisher's documents advertised for the resource.
+    const sourceKey = `publisher:${session.publisher.id}`;
+    const viewer = this.#viewer(session);
+    const target = output.complete === true ? output.primary : undefined;
+    const before = target ? (await advertisedBy(this.#ledger, viewer, target, sourceKey)).ids : new Set<string>();
     let primaryResult: { resourceId: string; observationId: string; registered: boolean } | undefined;
     const capabilities: PublishResult["capabilities"] = [];
     for (const [i, obs] of output.observations.entries()) {
@@ -256,7 +262,10 @@ export class PublishingService {
         findings.push({ severity: "warning", code: "publish.forbidden", message: f.message, path: `/observations/${i}` });
       }
     }
-    return { ...primaryResult!, capabilities, findings, status: output.status };
+    const lifecycle = target
+      ? await reconcileAdvertised({ ledger: this.#ledger, viewer, target, sourceKey, before, actor: sourceKey, registrant: session.publisher.id, document: input.url ?? `a submitted ${input.adapter} document`, at: this.#now().toISOString() })
+      : undefined;
+    return { ...primaryResult!, capabilities, findings, status: output.status, ...(lifecycle && (lifecycle.retired.length || lifecycle.reactivated.length || lifecycle.skipped.length) ? { lifecycle } : {}) };
   }
 
   /** Change what the publisher declares about a resource it registered. */

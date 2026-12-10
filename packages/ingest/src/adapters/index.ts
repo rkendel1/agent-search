@@ -23,4 +23,4 @@ export const DOCUMENT_ADAPTERS: Readonly<Record<string, DocumentAdapter>> = Obje
   [apiCatalogAdapter.id]: apiCatalogAdapter,
   [htmlAdapter.id]: htmlAdapter,
 });
-export { mcpToolRef, mcpToolsAdapter } from "./mcp-tools.js";
+export { MCP_TOOLS_PAGE_ADAPTER, mcpToolRef, mcpToolsAdapter } from "./mcp-tools.js";

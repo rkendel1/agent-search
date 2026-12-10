@@ -1,6 +1,7 @@
 import { LedgerError, RESOURCE_TYPES, visibilityOfScope, type RelationshipKind, type ResourceLedger, type ResourceView, type Viewer } from "@appport/search-core";
 import { IndexReader, MAX_LIMIT, MAX_QUERY_CHARS, SearchError, effectiveLabels, type Hit, type QueryFilters } from "./reader.js";
-import { capabilityFacet as capabilityFacetOf, type CapabilityFacet, type SchemaField } from "./projection.js";
+import { createHash } from "node:crypto";
+import { capabilityFacet as capabilityFacetOf, nativeIdentity, type CapabilityFacet, type NativeIdentity, type SchemaField } from "./projection.js";
 import { IndexProjector, readState, type IndexState, type StoredDoc } from "./store.js";
 import { tokenize } from "./text.js";
 
@@ -31,6 +32,11 @@ export interface Evidence {
   expired?: string[];
   /** Kinds of sources behind the claims, e.g. crawler, directory, publisher. */
   sourceKinds: string[];
+  /**
+   * Not observed for longer than this instance's staleness window (`staleAfterDays`), or never
+   * observed. A stale record may no longer match its source.
+   */
+  stale: boolean;
 }
 
 export interface SearchResult {
@@ -55,6 +61,8 @@ export interface SearchResult {
   evidence: Evidence;
   /** For capabilities: what it takes and offers, as its sources state it. */
   capability?: CapabilityFacet;
+  /** Identity in its own protocol: protocol and version, native id, the document that states it. */
+  native?: NativeIdentity;
 }
 
 /** How a discovered result matched, field by field. Deterministic; see `matchKind`. */
@@ -68,11 +76,21 @@ export interface MatchExplanation {
   kind: "exact" | "name" | "description" | "schema" | "related" | "none";
   /** Intent terms matched anywhere / intent terms. */
   coverage: number;
-  fields: { name: string[]; description: string[]; schema: string[]; related: string[] };
+  fields: {
+    name: string[];
+    description: string[];
+    /** Terms in input or output field names and descriptions, or media types (input ∪ output). */
+    schema: string[];
+    input: string[];
+    output: string[];
+    related: string[];
+  };
+  /** Which related resources (providers, capabilities) matched, by id and title. */
+  relatedMatches: { id: string; title: string; via: "provider" | "capability" }[];
   protocol?: { requested: string[]; matched: string[] };
   /** Capability constraints the request applied, with this result's stated value. */
   constraints: { constraint: string; requested: unknown; stated: unknown }[];
-  evidence: { verified: string[]; expired: string[]; selfDeclared: boolean; availability: string; status: string };
+  evidence: { verified: string[]; expired: string[]; selfDeclared: boolean; availability: string; status: string; stale: boolean; lastObservedAt: string | null };
 }
 
 export interface Coverage {
@@ -123,6 +141,8 @@ export interface SearchApiOptions {
   projector?: IndexProjector;
   /** Minimum time between index refreshes on the read path. Default 1000 ms; 0 refreshes on every call. */
   refreshIntervalMs?: number;
+  /** A record not observed for longer than this is reported stale. A policy, not a protocol rule. Default 30. */
+  staleAfterDays?: number;
   now?: () => Date;
 }
 
@@ -141,10 +161,12 @@ function checkScopes(scopeKeys: readonly string[]): void {
   }
 }
 
-const CAPABILITY_FILTERS = ["requiresAuth", "effects", "accepts", "returns", "capabilityKinds"] as const;
+const CAPABILITY_FILTERS = ["requiresAuth", "effects", "accepts", "returns", "capabilityKinds", "providers", "inputFields", "outputFields", "observedSince"] as const;
 const SERVICE_TYPES = ["service", "api", "mcp_server"];
 
-function toResult(hit: Hit): SearchResult {
+const DAY_MS = 24 * 3600 * 1000;
+
+function toResult(hit: Hit, now: Date, staleMs: number): SearchResult {
   const d = hit.doc;
   return {
     id: d.resourceId,
@@ -162,6 +184,7 @@ function toResult(hit: Hit): SearchResult {
     score: hit.score,
     matchedTerms: hit.matchedTerms,
     ...(d.capability ? { capability: d.capability } : {}),
+    ...(d.native ? { native: d.native } : {}),
     evidence: {
       indexed: { generation: d.gen, indexedAt: d.indexedAt },
       retrieved: { methods: d.retrievalMethods, ...(d.lastObservedAt ? { lastObservedAt: d.lastObservedAt } : {}) },
@@ -170,8 +193,13 @@ function toResult(hit: Hit): SearchResult {
       verified: hit.labels.filter((l) => VERIFIED.has(l)),
       ...(hit.expired.length ? { expired: hit.expired } : {}),
       sourceKinds: d.sourceKinds,
+      stale: isStale(d.lastObservedAt, now, staleMs),
     },
   };
+}
+
+function isStale(lastObservedAt: string | undefined, now: Date, staleMs: number): boolean {
+  return !lastObservedAt || now.getTime() - Date.parse(lastObservedAt) > staleMs;
 }
 
 export class SearchApi {
@@ -180,6 +208,7 @@ export class SearchApi {
   readonly #projector: IndexProjector | undefined;
   readonly #interval: number;
   readonly #now: () => Date;
+  readonly #staleMs: number;
   #lastRefresh = 0;
 
   constructor(options: SearchApiOptions) {
@@ -188,6 +217,7 @@ export class SearchApi {
     this.#projector = options.projector;
     this.#interval = options.refreshIntervalMs ?? 1000;
     this.#now = options.now ?? (() => new Date());
+    this.#staleMs = (options.staleAfterDays ?? 30) * DAY_MS;
   }
 
   async #fresh(): Promise<void> {
@@ -209,7 +239,7 @@ export class SearchApi {
     const r = this.reader.search(scopeKeys, request);
     const st = this.reader.status();
     return {
-      results: r.hits.map(toResult),
+      results: r.hits.map((h) => toResult(h, this.reader.now(), this.#staleMs)),
       total: r.total,
       ...(r.nextCursor ? { nextCursor: r.nextCursor } : {}),
       index: { generation: st.generation, lastRefresh: st.lastRefresh },
@@ -247,7 +277,7 @@ export class SearchApi {
     const requestedProtocols = filters.protocols ?? [];
     return {
       ...response,
-      results: response.results.map((r) => ({ ...r, match: explain(r, terms, requestedProtocols, filters, this.reader.doc(r.id, scopeKeys)?.providers ?? []) })),
+      results: response.results.map((r) => ({ ...r, match: explain(r, terms, requestedProtocols, filters, r.providers) })),
       interpretation: { method: "keywords", terms, ...(types ? { types } : {}), ...(protocols.length ? { protocols } : {}), ...(Object.keys(filters).length ? { filters } : {}) },
     };
   }
@@ -336,9 +366,15 @@ export class SearchApi {
     };
 
     const providers = [];
-    for (const r of view.relationships.incoming.filter((x) => x.kind === "exposes" || x.kind === "implements")) {
+    /** What each provider states about connecting to it, for the native integration path. */
+    const providerFacts: ProviderFacts[] = [];
+    const providerEdges = [
+      ...view.relationships.incoming.filter((x) => x.kind === "exposes" || x.kind === "implements").map((x) => ({ id: x.from, kind: x.kind })),
+      ...view.relationships.outgoing.filter((x) => x.kind === "available_through").map((x) => ({ id: x.to, kind: x.kind })),
+    ].filter((e, i, all) => all.findIndex((o) => o.id === e.id) === i);
+    for (const r of providerEdges) {
       try {
-        const p = await this.#ledger.describe(r.from, viewer, asOf ? { at: asOf } : {});
+        const p = await this.#ledger.describe(r.id, viewer, asOf ? { at: asOf } : {});
         if (p.resource.status === "suspended") continue;
         const docs = [];
         for (const rel of p.relationships.outgoing.filter((x) => x.kind === "has_documentation")) {
@@ -350,6 +386,13 @@ export class SearchApi {
             // not visible
           }
         }
+        providerFacts.push({
+          id: p.resource.id,
+          type: p.resource.type,
+          status: p.resource.status,
+          identifiers: p.identifiers,
+          display: Object.fromEntries(PROVIDER_FACTS.filter((k) => p.display[k] !== undefined).map((k) => [k, p.display[k]])),
+        });
         providers.push({
           id: p.resource.id,
           type: p.resource.type,
@@ -386,6 +429,27 @@ export class SearchApi {
     const reference = checks.find((c) => c.target === "appport/1:capability-reference");
     const appportName = facet.name;
     const usable = view.resource.status === "active" && appportProvider?.status === "active";
+    const native = nativeIdentity(d);
+    const contractHistory = contractVersions(observations.filter((o) => !asOf || o.observedAt <= asOf));
+    const conflicts = CONTRACT_PREDICATES.flatMap((predicate) => {
+      const list = view.claims[predicate] ?? [];
+      const digests = new Set(list.map((c) => digestOf(c.value)));
+      if (digests.size < 2) return [];
+      return [{ predicate, selected: { source: list[0]!.sourceKey, observedAt: list[0]!.observedAt }, values: list.map((c) => ({ source: c.sourceKey, basis: c.basis, observedAt: c.observedAt, digest: digestOf(c.value) })) }];
+    });
+    const lastObservedAt = view.lastObservedAt;
+    const ageDays = lastObservedAt ? Math.floor((now.getTime() - Date.parse(lastObservedAt)) / DAY_MS) : null;
+    const stale = isStale(lastObservedAt, now, this.#staleMs);
+    const interfacesKnown = Array.isArray(d["interfaces"]) && d["interfaces"].length > 0 || providerFacts.some((p) => Array.isArray(p.display["interfaces"]) && (p.display["interfaces"] as unknown[]).length > 0);
+    const unknown = [
+      ...(sourced("inputSchema") ? [] : ["its input schema: no source states one"]),
+      ...(sourced("outputSchema") ? [] : ["its output schema: no source states one"]),
+      ...(sourced("auth.required") ? [] : ["whether authentication is required"]),
+      ...(providers.length ? [] : ["which application, agent, server or API exposes it (no visible provider)"]),
+      ...(interfacesKnown ? [] : ["an endpoint to connect to"]),
+      ...(stale ? [lastObservedAt ? `its current state at the source: last observed ${ageDays} days ago` : "its current state at the source: never observed"] : []),
+      ...(conflicts.length ? [`which of the conflicting ${conflicts.map((c) => c.predicate).join(", ")} statements the source holds now`] : []),
+    ];
 
     return {
       id: view.resource.id,
@@ -397,6 +461,7 @@ export class SearchApi {
       ...(typeof d["description"] === "string" ? { description: d["description"], descriptionIsPublisherText: true } : {}),
       kind: kind ?? null,
       protocols: Array.isArray(d["protocols"]) ? d["protocols"] : [],
+      native: native ? { ...native, ...(sourced("native") ? { source: sourced("native")!.source, observedAt: sourced("native")!.observedAt } : { derived: "from claims recorded before native identity was stated" }) } : null,
       ...(facet.version !== undefined ? { version: facet.version } : {}),
       providers,
       contract: {
@@ -410,6 +475,16 @@ export class SearchApi {
         ...(sourced("appport.idempotency") ? { idempotency: sourced("appport.idempotency") } : {}),
         ...(sourced("appport.capabilityDigest") ? { appportDigest: sourced("appport.capabilityDigest") } : {}),
         ...(sourced("appport.schemaOmitted") ? { schemaOmitted: sourced("appport.schemaOmitted") } : {}),
+        outputs: facet.outputs,
+        /** Sources that state different contracts. The selected one is shown above; none is hidden. */
+        conflicts,
+        selection: "When sources differ: a source whose ownership is verified first, then observed over declared over extracted, then the most recent.",
+        /** One entry per distinct contract a source stated, oldest first. The current one is marked. */
+        // A contract that returns (A, B, A) is listed three times; only its latest listing is current.
+        history: ((cur) => {
+          const at = contractHistory.map((h) => h.digest).lastIndexOf(cur);
+          return contractHistory.map((h, i) => ({ ...h, current: i === at }));
+        })(digestOf({ inputSchema: d["inputSchema"] ?? null, outputSchema: d["outputSchema"] ?? null, version: native?.version ?? null, documentVersion: native?.documentVersion ?? null })),
       },
       requirements: {
         authentication: sourced("auth.required") ?? { value: null, note: "no source states whether authentication is required" },
@@ -420,6 +495,8 @@ export class SearchApi {
         ...(sourced("mcp.annotations") ? { hints: { ...sourced("mcp.annotations")!, note: "MCP tool annotations are hints from the publisher, not guarantees" } } : {}),
         authority: "Search grants nothing. Your Search API key is not a credential for this capability. Authority to invoke it comes from the application that exposes it, or the authority service it relies on (for AppPort: a delegated grant, e.g. from AuthBoundry).",
       },
+      freshness: { lastObservedAt: lastObservedAt ?? null, ageDays, stale, staleAfterDays: this.#staleMs / DAY_MS, note: "Staleness is this instance's policy. Being observed recently does not mean the capability works." },
+      unknown,
       evidence: {
         labels: eff.labels,
         expired: eff.expired,
@@ -433,6 +510,7 @@ export class SearchApi {
           "that the capability does what its description says",
           ...(checks.some((c) => c.dimension === "ownership" && c.state === "verified") ? [] : ["who the publisher is"]),
           "whether you are authorized to invoke it",
+          "that an endpoint which answers serves this capability correctly: availability is not proof that it works",
           ...(checks.some((c) => c.state === "expired") ? ["the expired checks above have not been repeated since they expired"] : []),
         ],
       },
@@ -441,7 +519,7 @@ export class SearchApi {
         ...(observations[0] ? { firstObservedAt: observations[0].observedAt } : {}),
         events: events.filter(inTime).map((e) => ({ kind: e.kind, from: e.from ?? null, to: e.to, at: e.at, reason: e.reason ?? null })),
       },
-      next: nextSteps({ kind, origin, name: appportName, version: facet.version, applicationId: appportProvider?.appportApplicationId as string | undefined, usable, reference: reference?.state, digest: sourced("appport.capabilityDigest")?.value as string | undefined, interfaces: d["interfaces"] }),
+      next: nextSteps({ kind, origin, name: appportName, version: facet.version, applicationId: appportProvider?.appportApplicationId as string | undefined, usable, reference: reference?.state, digest: sourced("appport.capabilityDigest")?.value as string | undefined, interfaces: d["interfaces"], active: view.resource.status === "active", native, display: d, providers: providerFacts }),
     };
   }
 
@@ -474,7 +552,7 @@ export class SearchApi {
       // Only indexed documents in the caller's scopes: suspended, merged-away and other scopes drop out.
       const d = this.reader.doc(e.id, scopeKeys);
       if (!d) continue;
-      visible.push({ kind: e.kind, direction: e.direction, resource: toResult({ doc: d, score: 0, matchedTerms: [], ...effectiveLabels(d, this.reader.now()) }) });
+      visible.push({ kind: e.kind, direction: e.direction, resource: toResult({ doc: d, score: 0, matchedTerms: [], ...effectiveLabels(d, this.reader.now()) }, this.reader.now(), this.#staleMs) });
     }
     visible.sort((a, b) => a.kind.localeCompare(b.kind) || a.direction.localeCompare(b.direction) || a.resource.title.localeCompare(b.resource.title) || a.resource.id.localeCompare(b.resource.id));
     const page = visible.slice(offset, offset + limit);
@@ -503,15 +581,22 @@ export class SearchApi {
 }
 
 /** Field-by-field explanation of why a result matched. Pure, so it is unit-tested. */
-export function explain(r: SearchResult, terms: readonly string[], protocols: readonly string[], filters: QueryFilters, providers: readonly { title: string }[]): MatchExplanation {
+export function explain(r: SearchResult, terms: readonly string[], protocols: readonly string[], filters: QueryFilters, providers: readonly { id?: string; title: string }[]): MatchExplanation {
   const split = (x?: string) => (x ?? "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[._-]/g, " ");
   const bag = (...texts: (string | undefined)[]) => new Set(tokenize(texts.map((t) => split(t)).join(" ")));
-  const name = bag(r.title, r.capability?.name);
+  const name = bag(r.title, r.capability?.name, r.native?.id);
   const description = bag(r.description);
-  const schema = bag(...(r.capability?.inputs ?? []).flatMap((f) => [f.name, f.description]), ...(r.capability?.accepts ?? []), ...(r.capability?.returns ?? []));
+  const input = bag(...(r.capability?.inputs ?? []).flatMap((f) => [f.name, f.description]), ...(r.capability?.accepts ?? []));
+  const output = bag(...(r.capability?.outputs ?? []).flatMap((f) => [f.name, f.description]), ...(r.capability?.returns ?? []));
   const related = bag(...providers.map((p) => p.title), ...r.capabilities.map((c) => c.title), ...r.tags);
   const hit = (set: Set<string>) => terms.filter((t) => set.has(t));
-  const fields = { name: hit(name), description: hit(description), schema: hit(schema), related: hit(related) };
+  const inputHits = hit(input);
+  const outputHits = hit(output);
+  const fields = { name: hit(name), description: hit(description), schema: [...new Set([...inputHits, ...outputHits])], input: inputHits, output: outputHits, related: hit(related) };
+  const relatedMatches = [
+    ...providers.filter((p) => p.id && hit(bag(p.title)).length).map((p) => ({ id: p.id!, title: p.title, via: "provider" as const })),
+    ...r.capabilities.filter((c) => hit(bag(c.title)).length).map((c) => ({ id: c.id, title: c.title, via: "capability" as const })),
+  ];
   const matched = new Set([...fields.name, ...fields.description, ...fields.schema, ...fields.related]);
   const kind: MatchExplanation["kind"] =
     terms.length === 0 || matched.size === 0
@@ -531,11 +616,16 @@ export function explain(r: SearchResult, terms: readonly string[], protocols: re
     accepts: r.capability?.accepts,
     returns: r.capability?.returns,
     capabilityKinds: r.capability?.kind,
+    providers: r.providers.map((p) => p.id),
+    inputFields: r.capability?.inputs.map((f) => f.name),
+    outputFields: r.capability?.outputs.map((f) => f.name),
+    observedSince: r.evidence.retrieved.lastObservedAt,
   };
   return {
     kind,
     coverage: terms.length ? Math.round((matched.size / terms.length) * 100) / 100 : 0,
     fields,
+    relatedMatches,
     ...(protocols.length ? { protocol: { requested: [...protocols], matched: r.protocols.filter((p) => protocols.includes(p)) } } : {}),
     constraints: CAPABILITY_FILTERS.filter((c) => filters[c] !== undefined).map((c) => ({ constraint: c, requested: filters[c], stated: stated[c] ?? null })),
     evidence: {
@@ -544,6 +634,8 @@ export function explain(r: SearchResult, terms: readonly string[], protocols: re
       selfDeclared: r.labels.includes("self-declared"),
       availability: r.evidence.observed.availability,
       status: r.status,
+      stale: r.evidence.stale,
+      lastObservedAt: r.evidence.retrieved.lastObservedAt ?? null,
     },
   };
 }
@@ -555,13 +647,156 @@ const CHECK_MEANING: Record<string, string> = {
   "appport/1": "AppPort discovery: the application's published description is consistent with its manifest",
 };
 
+/** Provider statements that matter for connecting: shown as stated, never contacted. */
+const PROVIDER_FACTS = ["name", "interfaces", "securitySchemes", "securityRequirements", "auth.required", "a2a.extendedCard.declared", "native", "servers", "packages", "mcp.name"] as const;
+
+interface ProviderFacts {
+  id: string;
+  type: string;
+  status: string;
+  identifiers: { scheme: string; value: string }[];
+  display: Record<string, unknown>;
+}
+
+/** The predicates that make up a capability's contract. */
+const CONTRACT_PREDICATES = ["inputSchema", "outputSchema", "native", "description"] as const;
+
+/** A short, stable digest of a JSON value (key order normalized). */
+export function digestOf(value: unknown): string {
+  const canon = (v: unknown): unknown => (Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])])) : v);
+  return `sha256:${createHash("sha256").update(JSON.stringify(canon(value) ?? null)).digest("hex").slice(0, 16)}`;
+}
+
+/**
+ * The distinct contracts each source stated over time: input schema, output schema and the native
+ * version. Consecutive observations with the same contract are one entry; a change starts a new one.
+ * Observations that state no contract (retrieval evidence, verifications) do not count.
+ */
+export function contractVersions(observations: readonly { observedAt: string; source: { kind: string; id: string; adapter: string }; statements: readonly { predicate: string; value: unknown }[] }[]) {
+  const out: { digest: string; source: string; adapter: string; firstObservedAt: string; lastObservedAt: string; observations: number; hasInputSchema: boolean; hasOutputSchema: boolean; version: unknown; documentVersion: unknown }[] = [];
+  const last = new Map<string, (typeof out)[number]>();
+  for (const o of observations) {
+    const get = (p: string) => o.statements.find((st) => st.predicate === p)?.value;
+    const native = get("native") as Record<string, unknown> | undefined;
+    if (get("inputSchema") === undefined && get("outputSchema") === undefined && native === undefined) continue;
+    const contract = { inputSchema: get("inputSchema") ?? null, outputSchema: get("outputSchema") ?? null, version: native?.["version"] ?? null, documentVersion: native?.["documentVersion"] ?? null };
+    const digest = digestOf(contract);
+    const source = `${o.source.kind}:${o.source.id}`;
+    const prev = last.get(source);
+    if (prev && prev.digest === digest) {
+      prev.lastObservedAt = o.observedAt;
+      prev.observations++;
+      continue;
+    }
+    const entry = { digest, source, adapter: o.source.adapter, firstObservedAt: o.observedAt, lastObservedAt: o.observedAt, observations: 1, hasInputSchema: contract.inputSchema !== null, hasOutputSchema: contract.outputSchema !== null, version: contract.version, documentVersion: contract.documentVersion };
+    out.push(entry);
+    last.set(source, entry);
+  }
+  return out;
+}
+
 /** What a developer does next, per protocol. Instructions only: Search performs none of them. */
-function nextSteps(c: { kind?: string; origin?: string; name?: string; version?: string | number; applicationId?: string; usable: boolean; reference?: string; digest?: string; interfaces?: unknown }) {
+interface StepInput {
+  kind?: string;
+  origin?: string;
+  name?: string;
+  version?: string | number;
+  applicationId?: string;
+  usable: boolean;
+  reference?: string;
+  digest?: string;
+  interfaces?: unknown;
+  active: boolean;
+  native?: NativeIdentity;
+  display: Record<string, unknown>;
+  providers: ProviderFacts[];
+}
+
+const NOT_CONNECTED = "Search has not connected to it, called it or checked that it works. These are the publisher's stated requirements.";
+
+/**
+ * The native path for a capability that AppPort does not expose: what its own protocol needs, as
+ * the documents state it. Search performs none of these steps.
+ */
+function nativeSteps(c: StepInput) {
+  const isArr = (v: unknown): v is unknown[] => Array.isArray(v);
+  const provider = (type: string) => c.providers.find((p) => p.type === type);
+  const ident = (p: ProviderFacts | undefined, scheme: string) => p?.identifiers.find((i) => i.scheme === scheme)?.value;
+  const base = (via: string, endpoints: unknown[], parent: ProviderFacts | undefined) => {
+    const blocked = !c.active ? "the capability is retired: its source no longer lists it" : parent && parent.status !== "active" ? `its ${parent.type.replace("_", " ")} is ${parent.status}` : endpoints.length === 0 ? "no endpoint is stated for it" : undefined;
+    return { via, path: "native" as const, available: !blocked, ...(blocked ? { reason: blocked } : {}), searchConnects: false, note: NOT_CONNECTED };
+  };
+  if (c.kind === "a2a-skill") {
+    const agent = provider("agent");
+    const interfaces = isArr(agent?.display["interfaces"]) ? (agent!.display["interfaces"] as unknown[]) : [];
+    return {
+      ...base("a2a", interfaces, agent),
+      target: { agentCard: ident(agent, "a2a-agent-card") ?? null, agent: agent?.display["name"] ?? null, skill: c.native?.id ?? null, protocolVersion: c.native?.protocolVersion ?? null },
+      requirements: {
+        interfaces,
+        securitySchemes: agent?.display["securitySchemes"] ?? null,
+        securityRequirements: c.display["securityRequirements"] ?? agent?.display["securityRequirements"] ?? null,
+        authRequired: typeof c.display["auth.required"] === "boolean" ? c.display["auth.required"] : null,
+        ...(agent?.display["a2a.extendedCard.declared"] === true ? { extendedCard: "the agent declares an extended Agent Card for authenticated clients; it may list skills or details the public card does not" } : {}),
+      },
+      steps: [
+        { step: "inspect", action: "Fetch the Agent Card yourself and compare it with this record.", target: ident(agent, "a2a-agent-card") ?? null },
+        { step: "connect", action: "Use an A2A client for one of the listed interfaces, with its protocolBinding and protocolVersion." },
+        { step: "authorize", action: "Obtain credentials for one of the card's security requirements from the agent's operator. Search holds none and issues none." },
+        { step: "use", action: "Send the agent a message for this task over A2A. The skill is the agent's own description of what it can do." },
+      ],
+    };
+  }
+  if (c.kind === "mcp-tool") {
+    const server = provider("mcp_server");
+    const endpoint = c.native?.document ?? ident(server, "mcp-endpoint") ?? null;
+    const remotes = isArr(server?.display["interfaces"]) ? (server!.display["interfaces"] as { url?: string }[]).filter((r) => !endpoint || r.url === endpoint) : [];
+    return {
+      ...base("mcp", endpoint ? [endpoint] : [], server),
+      target: { server: server?.display["mcp.name"] ?? server?.display["name"] ?? null, endpoint, tool: c.native?.id ?? null },
+      requirements: {
+        transports: remotes,
+        authRequired: typeof server?.display["auth.required"] === "boolean" ? server.display["auth.required"] : null,
+        ...(c.display["mcp.annotations"] ? { annotations: c.display["mcp.annotations"], annotationsNote: "MCP tool annotations are hints from the publisher, not guarantees" } : {}),
+      },
+      steps: [
+        { step: "connect", action: "Connect an MCP client to the endpoint with one of its stated transports and initialize a session.", target: endpoint },
+        { step: "inspect", action: "Call tools/list yourself and compare the tool's schema with this record (it came from a publisher's submission)." },
+        { step: "authorize", action: "Supply the credentials the server requires (see its stated headers, or MCP authorization). Search holds none and issues none." },
+        { step: "use", action: `Call tools/call with name ${JSON.stringify(c.native?.id ?? "")} from your MCP client.` },
+      ],
+    };
+  }
+  if (c.kind === "openapi-operation") {
+    const api = provider("api");
+    const interfaces = isArr(c.interfaces) ? (c.interfaces as unknown[]) : [];
+    return {
+      ...base("openapi", interfaces, api),
+      target: { document: c.native?.document ?? ident(api, "openapi-document") ?? null, operation: c.native?.id ?? null, method: c.native?.method ?? null, path: c.native?.path ?? null },
+      requirements: {
+        servers: interfaces,
+        securitySchemes: api?.display["securitySchemes"] ?? null,
+        securityRequirements: c.display["securityRequirements"] ?? null,
+        authRequired: typeof c.display["auth.required"] === "boolean" ? c.display["auth.required"] : null,
+      },
+      steps: [
+        { step: "inspect", action: "Read the OpenAPI document yourself; it is the contract.", target: c.native?.document ?? null },
+        { step: "authorize", action: "Obtain credentials for one of the operation's security requirements from the API's operator. Search holds none and issues none." },
+        { step: "use", action: `Send ${c.native?.method ?? "the"} ${c.native?.path ?? "request"} to one of the servers, as the document describes.` },
+      ],
+    };
+  }
+  return { via: (c.kind?.split("-")[0] ?? "unknown") as string, path: "none" as const, available: false, reason: "not exposed by an AppPort application, an A2A agent, an MCP server or an OpenAPI document known to this instance", searchConnects: false, ...(c.interfaces ? { interfaces: c.interfaces } : {}) };
+}
+
+function nextSteps(c: StepInput) {
   if (c.kind === "appport-capability" && c.origin && c.name) {
     const blocked = !c.usable ? "the capability or its application is retired" : c.reference !== "verified" ? `the AppPort reference check is ${c.reference ?? "missing"}: re-check it (re-ingest the origin) or compare the live contract before relying on it` : undefined;
     return {
       via: "appport" as const,
+      path: "appport" as const,
       available: !blocked,
+      searchConnects: false,
       ...(blocked ? { reason: blocked } : {}),
       target: { origin: c.origin, ...(c.applicationId ? { applicationId: c.applicationId } : {}), capability: c.name, version: c.version, ...(c.digest ? { digest: c.digest } : {}) },
       steps: [
@@ -572,13 +807,5 @@ function nextSteps(c: { kind?: string; origin?: string; name?: string; version?:
       ],
     };
   }
-  const reason =
-    c.kind === "mcp-tool"
-      ? "an MCP tool: connect with an MCP client to the server's endpoint; AppPort is not involved"
-      : c.kind === "openapi-operation"
-        ? "an HTTP operation described by OpenAPI: call it over HTTP as its document describes"
-        : c.kind === "a2a-skill"
-          ? "an A2A agent skill: send the agent a task over A2A"
-          : "not exposed by an AppPort application known to this instance";
-  return { via: (c.kind?.split("-")[0] ?? "unknown") as string, available: false, reason, ...(c.interfaces ? { interfaces: c.interfaces } : {}) };
+  return nativeSteps(c);
 }

@@ -1,6 +1,6 @@
 import type { IdentifierInput, RelationshipInput } from "@appport/search-core";
 import type { AdapterObservation, AdapterOutput, DocumentAdapter, DocumentContext, Finding } from "./types.js";
-import { boundJson, httpUrl, invalid, isObject, observation, parseJsonDocument, statements, str, strArray } from "./util.js";
+import { boundJson, httpUrl, invalid, isObject, observation, parseJsonDocument, requiresAuth, statements, str, strArray } from "./util.js";
 
 /**
  * A2A Agent Card adapter.
@@ -14,7 +14,7 @@ import { boundJson, httpUrl, invalid, isObject, observation, parseJsonDocument, 
  */
 export const a2aAdapter: DocumentAdapter = {
   id: "a2a-agent-card",
-  version: "0.1.0",
+  version: "0.2.0",
   accept: ["application/json", "application/*+json"],
   retainOriginal: true,
   parse(body: Uint8Array, context: DocumentContext): AdapterOutput {
@@ -80,6 +80,10 @@ export const a2aAdapter: DocumentAdapter = {
     // An interface URL identifies the agent unless it is multi-tenant.
     for (const i of interfaces) if (!i.tenant) identifiers.push({ scheme: "api-endpoint", value: i.url });
     const capabilityBase = cardUrl ?? interfaces[0]!.url;
+    const protocolVersion = interfaces[0]!.protocolVersion ?? (shape === "1.x" ? "1.x" : "0.3");
+    // Which security the card requires of every skill. A skill's own requirements replace it.
+    const cardRequirements = card["securityRequirements"] ?? card["security"];
+    const cardAuth = requiresAuth(cardRequirements);
 
     const skillObservations: AdapterObservation[] = [];
     const relationships: RelationshipInput[] = [];
@@ -104,6 +108,8 @@ export const a2aAdapter: DocumentAdapter = {
       seen.add(id);
       if (!str(raw["description"])) findings.push({ severity: "warning", code: "a2a.skill-description-missing", message: "skill description is missing", path: `/skills/${i}` });
       const skillIds: IdentifierInput[] = [{ scheme: "capability-ref", value: `${capabilityBase}#a2a-skill=${encodeURIComponent(id)}` }];
+      const skillRequirements = raw["securityRequirements"] ?? raw["security"];
+      const skillAuth = requiresAuth(skillRequirements);
       relationships.push({ kind: "implements", target: { type: "capability", identifiers: skillIds } });
       skillObservations.push({
         input: observation(
@@ -120,10 +126,14 @@ export const a2aAdapter: DocumentAdapter = {
             examples: strArray(raw["examples"], 20),
             inputModes: strArray(raw["inputModes"]),
             outputModes: strArray(raw["outputModes"]),
-            securityRequirements: raw["securityRequirements"] !== undefined ? boundJson(raw["securityRequirements"]) : raw["security"] !== undefined ? boundJson(raw["security"]) : undefined,
+            securityRequirements: skillRequirements !== undefined ? boundJson(skillRequirements) : undefined,
+            // As the card states it: the skill's own requirements, else the card's. Absent when neither says.
+            "auth.required": skillAuth ?? cardAuth,
+            "auth.basis": skillAuth !== undefined ? "a2a skill securityRequirements" : cardAuth !== undefined ? "a2a card securityRequirements (applies to every skill)" : undefined,
             protocols: ["a2a"],
+            native: { protocol: "a2a", protocolVersion, id, kind: "skill", ...(cardUrl ? { document: cardUrl } : {}), ...(version ? { documentVersion: version } : {}) },
           }),
-          { protocol: { name: "a2a", ...(shape === "1.x" ? { version: interfaces[0]!.protocolVersion ?? "1.x" } : { version: interfaces[0]!.protocolVersion ?? "0.3" }) } },
+          { protocol: { name: "a2a", version: protocolVersion } },
         ),
       });
     });
@@ -164,13 +174,14 @@ export const a2aAdapter: DocumentAdapter = {
         securitySchemes: card["securitySchemes"] !== undefined ? boundJson(card["securitySchemes"]) : undefined,
         securityRequirements:
           card["securityRequirements"] !== undefined ? boundJson(card["securityRequirements"]) : card["security"] !== undefined ? boundJson(card["security"]) : undefined,
-        "auth.required": card["securitySchemes"] !== undefined && Object.keys(isObject(card["securitySchemes"]) ? card["securitySchemes"] : {}).length > 0,
+        "auth.required": cardAuth ?? (isObject(card["securitySchemes"]) && Object.keys(card["securitySchemes"]).length > 0 ? true : cardAuth),
         defaultInputModes: strArray(card["defaultInputModes"]),
         defaultOutputModes: strArray(card["defaultOutputModes"]),
         skills: [...seen],
         // Present means "the card carries signatures". It does not mean they were verified.
         "a2a.signatures.present": signatures > 0 ? signatures : undefined,
         "a2a.extendedCard.declared": caps?.["extendedAgentCard"] === true || card["supportsAuthenticatedExtendedCard"] === true ? true : undefined,
+        native: { protocol: "a2a", protocolVersion, kind: "agent-card", cardShape: shape, ...(cardUrl ? { document: cardUrl } : {}), ...(version ? { documentVersion: version } : {}) },
       }),
       { relationships, protocol: { name: "a2a", ...(protocolVersions[0] ? { version: protocolVersions[0] } : {}) } },
     );
@@ -181,8 +192,11 @@ export const a2aAdapter: DocumentAdapter = {
       protocol: { name: "a2a", ...(protocolVersions[0] ? { version: protocolVersions[0] } : {}) },
       observations: [{ input: agent }, ...skillObservations, ...orgObservations],
       primary: { resourceType: "agent", identifiers },
+      // Every skill the card lists was read, unless the list was cut at the limit.
+      complete: !findings.some((f) => f.code === "a2a.skills-truncated"),
       followUps: [],
       findings,
     };
   },
 };
+

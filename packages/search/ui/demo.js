@@ -7,7 +7,8 @@
     var key = document.getElementById("key").value.trim();
     if (!key) return;
     if (widget) widget.destroy();
-    widget = window.AppPortSearch.mount("#search", { baseUrl: window.location.origin, apiKey: key });
+    var mode = document.getElementById("mode").value;
+    widget = window.AppPortSearch.mount("#search", mode === "capabilities" ? { baseUrl: window.location.origin, apiKey: key, mode: "capabilities", types: ["capability"] } : { baseUrl: window.location.origin, apiKey: key });
     document.getElementById("key").value = "";
   });
 })();

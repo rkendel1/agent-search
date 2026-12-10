@@ -14,7 +14,7 @@ import { boundJson, observation, statements } from "./util.js";
  * "an AppPort application exists here": its owner chose not to publish capabilities.
  */
 
-export const APPPORT_ADAPTER = { id: "appport-discovery", version: "0.1.0" } as const;
+export const APPPORT_ADAPTER = { id: "appport-discovery", version: "0.2.0" } as const;
 
 export interface AppPortVerification {
   resourceType: "service" | "capability";
@@ -173,6 +173,16 @@ export function appportFromDiscovery(result: PublicDiscoveryResult, context: Doc
           "appport.application.id": result.application?.id,
           protocols: ["appport"],
           interfaces: [{ protocol: "appport", url: origin }],
+          native: {
+            protocol: "appport",
+            protocolVersion: "1",
+            kind: "capability",
+            id: cap.name,
+            version: cap.version,
+            document: `${origin}/.well-known/appport`,
+            ...(result.application?.version ? { documentVersion: result.application.version } : {}),
+            ...(def ? { contractDigest: cap.digest.recomputed } : {}),
+          },
         }),
         { protocol },
       ),
@@ -231,6 +241,7 @@ export function appportFromDiscovery(result: PublicDiscoveryResult, context: Doc
       interfaces: [{ protocol: "appport", url: origin }],
       // AppPort states this itself; recorded so no consumer reads more into discovery.
       "appport.established": result.established,
+      native: { protocol: "appport", protocolVersion: "1", kind: "application", ...(result.application?.id ? { id: result.application.id } : {}), document: `${origin}/.well-known/appport`, ...(result.application?.version ? { documentVersion: result.application.version } : {}) },
     }),
     { relationships, protocol },
   );

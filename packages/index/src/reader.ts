@@ -47,6 +47,14 @@ export interface QueryFilters {
   returns?: string[];
   /** capability.kind: appport-capability, mcp-tool, openapi-operation, a2a-skill. */
   capabilityKinds?: string[];
+  /** Resources provided by one of these parents (resource ids of an application, agent, MCP server or API). */
+  providers?: string[];
+  /** Capabilities whose input schema states every one of these top-level fields (case-insensitive). */
+  inputFields?: string[];
+  /** Capabilities whose output schema states every one of these top-level fields (case-insensitive). */
+  outputFields?: string[];
+  /** Resources observed at or after this time (ISO-8601). Older ones are stale for this query. */
+  observedSince?: string;
 }
 
 const VERIFIED_LABELS = new Set(["ownership-verified", "endpoint-verified", "protocol-verified", "capability-verified", "independently-corroborated"]);
@@ -226,11 +234,16 @@ export class IndexReader {
     const returns = strArr(f.returns, "filters.returns")?.map((x) => x.toLowerCase());
     const capabilityKinds = strArr(f.capabilityKinds, "filters.capabilityKinds");
     if (f.requiresAuth !== undefined && typeof f.requiresAuth !== "boolean") throw new SearchError("INVALID_ARGUMENT", "filters.requiresAuth must be a boolean");
+    const providers = strArr(f.providers, "filters.providers");
+    const inputFields = strArr(f.inputFields, "filters.inputFields")?.map((x) => x.toLowerCase());
+    const outputFields = strArr(f.outputFields, "filters.outputFields")?.map((x) => x.toLowerCase());
+    if (f.observedSince !== undefined && (typeof f.observedSince !== "string" || Number.isNaN(Date.parse(f.observedSince)))) throw new SearchError("INVALID_ARGUMENT", "filters.observedSince must be an ISO-8601 timestamp");
+    const observedSince = f.observedSince !== undefined ? new Date(f.observedSince).toISOString() : undefined;
     const limit = request.limit ?? 10;
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new SearchError("INVALID_ARGUMENT", `limit must be an integer from 1 to ${MAX_LIMIT}`);
 
     const terms = [...new Set(tokenize(q))];
-    const fingerprint = createHash("sha256").update(JSON.stringify({ terms, types, f: { statuses, protocols, networks, labels, sourceKinds, availability, pc: f.publisherClaimed, ra: f.requiresAuth, effects, accepts, returns, capabilityKinds }, scopes: [...scopeKeys].sort() })).digest("hex").slice(0, 16);
+    const fingerprint = createHash("sha256").update(JSON.stringify({ terms, types, f: { statuses, protocols, networks, labels, sourceKinds, availability, pc: f.publisherClaimed, ra: f.requiresAuth, effects, accepts, returns, capabilityKinds, providers, inputFields, outputFields, observedSince }, scopes: [...scopeKeys].sort() })).digest("hex").slice(0, 16);
     let offset = 0;
     if (request.cursor !== undefined) {
       let c: { g: number; f: string; o: number };
@@ -256,6 +269,7 @@ export class IndexReader {
       for (const p of parts) for (const [id, d] of p.docs) candidates.set(id, d);
     }
     const now = this.#now();
+    const fields = (have: readonly { name: string }[] | undefined, want: string[]) => want.every((w) => (have ?? []).some((f) => f.name.toLowerCase() === w));
     const media = (have: readonly string[] | undefined, want: string[]) => (have ?? []).some((m) => want.some((w) => m.toLowerCase() === w || m.toLowerCase().startsWith(`${w};`)));
     const pass = (d: StoredDoc, eff: string[]) =>
       statuses.includes(d.status) &&
@@ -268,6 +282,10 @@ export class IndexReader {
       (!accepts || media(d.capability?.accepts, accepts)) &&
       (!returns || media(d.capability?.returns, returns)) &&
       (!capabilityKinds || (d.capability?.kind !== undefined && capabilityKinds.includes(d.capability.kind))) &&
+      (!providers || d.providers.some((p) => providers.includes(p.id))) &&
+      (!inputFields || fields(d.capability?.inputs, inputFields)) &&
+      (!outputFields || fields(d.capability?.outputs, outputFields)) &&
+      (!observedSince || (d.lastObservedAt !== undefined && d.lastObservedAt >= observedSince)) &&
       (!sourceKinds || d.sourceKinds.some((s) => sourceKinds.includes(s))) &&
       (!availability || availability.includes(d.availability)) &&
       (f.publisherClaimed === undefined || d.publisherClaimed === f.publisherClaimed);

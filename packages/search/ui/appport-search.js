@@ -118,25 +118,61 @@
     return d;
   }
 
+  var PROTOCOL_NAMES = { appport: "AppPort", a2a: "A2A", mcp: "MCP", openapi: "OpenAPI" };
+
+  function nativeLine(nat) {
+    if (!nat) return "Native identity: not stated";
+    var parts = [(PROTOCOL_NAMES[nat.protocol] || nat.protocol) + (nat.protocolVersion ? " " + nat.protocolVersion : "")];
+    if (nat.kind) parts.push(nat.kind);
+    if (nat.id) parts.push("id " + nat.id);
+    if (nat.method || nat.path) parts.push([nat.method, nat.path].filter(Boolean).join(" "));
+    if (nat.version !== undefined && nat.version !== null) parts.push("version " + nat.version);
+    if (nat.document) parts.push("from " + nat.document + (nat.documentVersion ? " (document version " + nat.documentVersion + ")" : ""));
+    if (nat.derived) parts.push("derived: " + nat.derived);
+    return "Native identity: " + parts.join(" · ");
+  }
+
+  function sourced(label, v) {
+    if (!v) return label + ": not stated";
+    if (v.value === null && v.note) return label + ": " + v.note;
+    return label + ": " + JSON.stringify(v.value) + (v.source ? " (stated by " + v.source.kind + " " + v.source.id + ")" : "");
+  }
+
   /** The capability detail view. Text only; every value is inserted with textContent. */
   function renderCapability(c) {
     var panel = el("div", "aps-panel");
     var s1 = step(1, "Discover", true);
     s1.appendChild(el("div", null, "Found by Search in " + (c.providers.length ? c.providers.map(function (p) { return p.title + " (" + p.type + ")"; }).join(", ") : "no visible provider") + ". Discovery does not establish trust."));
+    s1.appendChild(el("div", "aps-native", nativeLine(c.native)));
     panel.appendChild(s1);
 
     var s2 = step(2, "Inspect", true);
     if (c.description) s2.appendChild(el("div", null, "Publisher's description: " + c.description));
     var inputs = c.contract.inputs || [];
     s2.appendChild(el("div", null, inputs.length ? "Inputs: " + inputs.map(function (f) { return f.name + (f.required ? " (required)" : "") + (f.type ? ": " + f.type : ""); }).join(", ") : "Inputs: not stated"));
+    var outputs = c.contract.outputs || [];
+    if (outputs.length) s2.appendChild(el("div", null, "Outputs: " + outputs.map(function (f) { return f.name + (f.type ? ": " + f.type : ""); }).join(", ")));
     s2.appendChild(el("div", null, "Input schema" + (c.contract.inputSchema ? " (from " + c.contract.inputSchema.source.adapter + ")" : ": not stated")));
     if (c.contract.inputSchema) s2.appendChild(pre(c.contract.inputSchema.value));
     s2.appendChild(el("div", null, "Output schema" + (c.contract.outputSchema ? " (from " + c.contract.outputSchema.source.adapter + ")" : ": not stated")));
     if (c.contract.outputSchema) s2.appendChild(pre(c.contract.outputSchema.value));
+    (c.contract.conflicts || []).forEach(function (k) {
+      s2.appendChild(el("div", "aps-conflict", "Sources disagree on " + k.predicate + ": " + k.values.map(function (v) { return v.source + " (" + v.observedAt + ")"; }).join(" vs ") + ". Shown: " + k.selected.source + "."));
+    });
+    var hist = c.contract.history || [];
+    if (hist.length > 1) {
+      s2.appendChild(el("div", null, "Contract history:"));
+      s2.appendChild(list(hist.map(function (h) { return (h.current ? "current · " : "earlier · ") + h.source + " · " + h.firstObservedAt + " to " + h.lastObservedAt + " · " + h.digest.slice(0, 12); })));
+    }
+    if (c.freshness) s2.appendChild(el("div", "aps-fresh", (c.freshness.stale ? "Stale: " : "Last observed: ") + (c.freshness.lastObservedAt || "never") + (c.freshness.ageDays !== null && c.freshness.ageDays !== undefined ? " (" + c.freshness.ageDays + " days ago)" : "")));
     s2.appendChild(el("div", null, "Checked:"));
     s2.appendChild(list(c.evidence.checked.length ? c.evidence.checked : ["nothing has been checked independently"]));
     s2.appendChild(el("div", null, "Not checked:"));
     s2.appendChild(list(c.evidence.notChecked));
+    if (c.unknown && c.unknown.length) {
+      s2.appendChild(el("div", null, "Unknown:"));
+      s2.appendChild(list(c.unknown));
+    }
     if (c.history.events.length) {
       s2.appendChild(el("div", null, "History:"));
       s2.appendChild(list(c.history.events.map(function (e) { return e.at + " " + e.kind + (e.reason ? ": " + e.reason : ""); })));
@@ -145,10 +181,26 @@
 
     var n = c.next || {};
     var viaAppPort = n.via === "appport" && n.available;
+    var native = n.path === "native";
+    var protocol = PROTOCOL_NAMES[n.via] || n.via;
+    // Native paths are described as text: what a developer would do in their own code.
+    // Search has not connected, and the page offers nothing to press.
+    var nativeSteps = function (kind) {
+      return (n.steps || []).filter(function (x) { return kind.indexOf(x.step) >= 0; }).map(function (x) { return x.action + (x.target ? " (" + (typeof x.target === "string" ? x.target : JSON.stringify(x.target)) + ")" : ""); });
+    };
     var s3 = step(3, "Connect", viaAppPort);
     if (viaAppPort) {
       s3.appendChild(el("div", null, "Run in your code with AppPort (this page does not connect):"));
       s3.appendChild(el("pre", null, 'import { AppPort } from "@appport/client";\nimport { createHttpTransport } from "@appport/transport-http";\nconst app = await AppPort.discover({ origin: ' + JSON.stringify(n.target.origin) + ", transports: { http: createHttpTransport } });\nconst manifest = await app.load(); // compare with compareContract() from @appport/search/appport"));
+    } else if (native) {
+      s3.appendChild(el("div", null, "Not available through AppPort. Native " + protocol + " path — Search has not connected to it" + (n.available ? "" : " (" + (n.reason || "not usable") + ")") + ":"));
+      s3.appendChild(list(nativeSteps(["inspect", "connect"])));
+      var reqs = n.requirements || {};
+      var reqKeys = Object.keys(reqs);
+      if (reqKeys.length) {
+        s3.appendChild(el("div", null, "What its source states:"));
+        s3.appendChild(list(reqKeys.map(function (k) { return k + ": " + (typeof reqs[k] === "string" ? reqs[k] : JSON.stringify(reqs[k])); })));
+      }
     } else {
       s3.appendChild(el("div", null, "Not available through AppPort: " + (n.reason || "unknown")));
     }
@@ -157,6 +209,11 @@
     var s4 = step(4, "Authorize", viaAppPort);
     var perms = c.requirements.permissions ? c.requirements.permissions.value : null;
     s4.appendChild(el("div", null, perms && perms.length ? "Required permissions (stated by the application): " + perms.join(", ") : "Required permissions: not stated"));
+    if (native) {
+      s4.appendChild(el("div", null, sourced("Authentication required (as stated)", c.requirements.authentication)));
+      if (c.requirements.securityRequirements) s4.appendChild(el("div", null, sourced("Security requirements (as stated)", c.requirements.securityRequirements)));
+      s4.appendChild(list(nativeSteps(["authorize", "authenticate"])));
+    }
     s4.appendChild(el("div", null, c.requirements.authority));
     panel.appendChild(s4);
 
@@ -164,6 +221,9 @@
     if (viaAppPort) {
       s5.appendChild(el("pre", null, "await app.call(" + JSON.stringify(n.target.capability) + ", input, { invocation: { grantRef } });"));
       s5.appendChild(el("div", null, "An explicit call from your code. Search never invokes capabilities."));
+    } else if (native) {
+      s5.appendChild(list(nativeSteps(["use", "invoke", "call"])));
+      s5.appendChild(el("div", null, "From your own " + protocol + " client. Search never invokes capabilities."));
     } else {
       s5.appendChild(el("div", null, "No AppPort invocation path: " + (n.reason || "unknown")));
     }

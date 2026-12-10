@@ -111,9 +111,13 @@ export interface SearchResultItem {
     /** Labels whose checks expired and were not repeated. */
     expired?: string[];
     sourceKinds: string[];
+    /** Not observed within this instance's staleness window, or never observed. */
+    stale: boolean;
   };
   /** For capabilities: what it takes and offers, as its sources state it. */
   capability?: CapabilityFacet;
+  /** Identity in its own protocol (protocol, version, native id, source document). */
+  native?: NativeIdentity;
 }
 
 export interface SchemaField {
@@ -129,6 +133,7 @@ export interface CapabilityFacet {
   name?: string;
   version?: string | number;
   inputs: SchemaField[];
+  outputs: SchemaField[];
   hasInputSchema: boolean;
   hasOutputSchema: boolean;
   authRequired?: boolean;
@@ -151,15 +156,38 @@ export interface DiscoverFilters {
   accepts?: string[];
   returns?: string[];
   capabilityKinds?: string[];
+  /** Resource ids of parents (application, agent, MCP server, API). */
+  providers?: string[];
+  /** Every one of these top-level input fields must be stated. */
+  inputFields?: string[];
+  /** Every one of these top-level output fields must be stated. */
+  outputFields?: string[];
+  /** Observed at or after this ISO time. */
+  observedSince?: string;
+}
+
+/** A resource's identity in its own protocol. */
+export interface NativeIdentity {
+  protocol: string;
+  protocolVersion?: string;
+  kind?: string;
+  id?: string;
+  version?: string | number;
+  method?: string;
+  path?: string;
+  document?: string;
+  documentVersion?: string;
+  contractDigest?: string;
 }
 
 export interface MatchExplanation {
   kind: "exact" | "name" | "description" | "schema" | "related" | "none";
   coverage: number;
-  fields: { name: string[]; description: string[]; schema: string[]; related: string[] };
+  fields: { name: string[]; description: string[]; schema: string[]; input: string[]; output: string[]; related: string[] };
+  relatedMatches: { id: string; title: string; via: "provider" | "capability" }[];
   protocol?: { requested: string[]; matched: string[] };
   constraints: { constraint: string; requested: unknown; stated: unknown }[];
-  evidence: { verified: string[]; expired: string[]; selfDeclared: boolean; availability: string; status: string };
+  evidence: { verified: string[]; expired: string[]; selfDeclared: boolean; availability: string; status: string; stale: boolean; lastObservedAt: string | null };
 }
 
 export interface DiscoverOutput extends Omit<QueryOutput, "results"> {
@@ -187,15 +215,24 @@ export interface CapabilityView {
   descriptionIsPublisherText?: true;
   kind: string | null;
   protocols: string[];
+  native: (NativeIdentity & ({ source: { kind: string; id: string; adapter: string }; observedAt: string } | { derived: string })) | null;
   version?: string | number;
   providers: { id: string; type: string; relationship: string; title: string; status: string; identifiers: { scheme: string; value: string }[]; labels: string[]; documentation: { id: string; url: string }[]; appportApplicationId?: string }[];
-  contract: { inputSchema: Sourced | null; outputSchema: Sourced | null; inputs: SchemaField[]; accepts: string[]; returns: string[]; interfaces?: Sourced; appportKind?: Sourced; idempotency?: Sourced; appportDigest?: Sourced<string>; schemaOmitted?: Sourced<string> };
+  contract: { inputSchema: Sourced | null; outputSchema: Sourced | null; inputs: SchemaField[]; accepts: string[]; returns: string[]; interfaces?: Sourced; appportKind?: Sourced; idempotency?: Sourced; appportDigest?: Sourced<string>; schemaOmitted?: Sourced<string>;
+    outputs: SchemaField[];
+    conflicts: { predicate: string; selected: { source: string; observedAt: string }; values: { source: string; basis: string; observedAt: string; digest: string }[] }[];
+    selection: string;
+    history: { digest: string; source: string; adapter: string; firstObservedAt: string; lastObservedAt: string; observations: number; hasInputSchema: boolean; hasOutputSchema: boolean; version: unknown; documentVersion: unknown; current: boolean }[];
+  };
+  freshness: { lastObservedAt: string | null; ageDays: number | null; stale: boolean; staleAfterDays: number; note: string };
+  unknown: string[];
   requirements: { authentication: Sourced<boolean> | { value: null; note: string }; permissions?: Sourced<string[]>; declared?: Sourced; effect?: Sourced<string>; securityRequirements?: Sourced; hints?: Sourced & { note: string }; authority: string };
   evidence: { labels: string[]; expired: string[]; checks: { dimension: string; target: string; state: string; checkedAt: string; method: string; expiresAt?: string }[]; availability: string; declaredBy: string[]; publisherClaimed: string[]; lastObservedAt?: string; checked: string[]; notChecked: string[] };
   history: { observations: number; firstObservedAt?: string; events: { kind: string; from: string | null; to: string; at: string; reason: string | null }[] };
   next:
-    | { via: "appport"; available: boolean; reason?: string; target: { origin: string; applicationId?: string; capability: string; version?: string | number; digest?: string }; steps: { step: string; package: string; call: string; note: string }[] }
-    | { via: string; available: false; reason: string; interfaces?: unknown };
+    | { via: "appport"; path: "appport"; available: boolean; reason?: string; searchConnects: false; target: { origin: string; applicationId?: string; capability: string; version?: string | number; digest?: string }; steps: { step: string; package: string; call: string; note: string }[] }
+    | { via: "a2a" | "mcp" | "openapi"; path: "native"; available: boolean; reason?: string; searchConnects: false; note: string; target: Record<string, unknown>; requirements: Record<string, unknown>; steps: { step: string; action: string; target?: unknown }[] }
+    | { via: string; path: "none"; available: false; reason: string; searchConnects: false; interfaces?: unknown };
 }
 
 export interface QueryOutput {

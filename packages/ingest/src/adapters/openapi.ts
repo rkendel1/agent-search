@@ -1,7 +1,7 @@
 import { parse as parseYaml } from "yaml";
 import type { IdentifierInput, RelationshipInput } from "@appport/search-core";
 import type { AdapterObservation, AdapterOutput, DocumentAdapter, DocumentContext, Finding } from "./types.js";
-import { boundJson, decode, httpUrl, invalid, isObject, MAX_DOCUMENT_CHARS, observation, statements, str, strArray } from "./util.js";
+import { boundJson, decode, httpUrl, invalid, isObject, MAX_DOCUMENT_CHARS, observation, requiresAuth, statements, str, strArray } from "./util.js";
 
 /**
  * OpenAPI 3.0 / 3.1 adapter (JSON or YAML).
@@ -67,7 +67,7 @@ function makeResolver(root: Record<string, unknown>, findings: Finding[]) {
 
 export const openApiAdapter: DocumentAdapter = {
   id: "openapi",
-  version: "0.1.0",
+  version: "0.2.0",
   accept: ["application/json", "application/*+json", "application/yaml", "application/x-yaml", "application/*+yaml", "text/yaml", "text/x-yaml", "text/plain"],
   retainOriginal: true,
   parse(body: Uint8Array, context: DocumentContext): AdapterOutput {
@@ -97,14 +97,20 @@ export const openApiAdapter: DocumentAdapter = {
       ? { scheme: "openapi-document", value: context.url }
       : { scheme: "publisher-ref", value: `${(context.origin as { publisherId: string }).publisherId}/openapi/${title}@${apiVersion}` };
 
-    const servers = Array.isArray(doc["servers"])
-      ? doc["servers"]
-          .filter(isObject)
-          .slice(0, 20)
-          .map((s) => ({ url: str(s["url"], 1000), description: str(s["description"], 500) }))
-          .filter((s) => s.url)
-      : [];
-    const serverUrls = servers.map((s) => (s.url && !/[{}]/.test(s.url) ? httpUrl(s.url, base) : undefined)).filter((u): u is string => !!u);
+    const serverList = (v: unknown) =>
+      Array.isArray(v)
+        ? v
+            .filter(isObject)
+            .slice(0, 20)
+            .map((s) => ({ url: str(s["url"], 1000), description: str(s["description"], 500) }))
+            .filter((s): s is { url: string; description: string | undefined } => !!s.url)
+        : [];
+    const concrete = (list: { url: string }[]) => list.map((s) => (!/[{}]/.test(s.url) ? httpUrl(s.url, base) : undefined)).filter((u): u is string => !!u);
+    const servers = serverList(doc["servers"]);
+    // OpenAPI: when servers is absent or empty, the default is a single server at "/" (relative to the document).
+    const defaultServer = servers.length === 0 && base ? httpUrl("/", base) : undefined;
+    const serverUrls = defaultServer ? [defaultServer] : concrete(servers);
+    if (defaultServer) findings.push({ severity: "info", code: "openapi.default-server", message: `no servers declared; the specification's default "/" resolves to ${defaultServer}` });
     const components = isObject(doc["components"]) ? doc["components"] : undefined;
     const securitySchemes = components && isObject(components["securitySchemes"]) ? resolve(components["securitySchemes"]) : undefined;
     const globalSecurity = Array.isArray(doc["security"]) ? doc["security"] : undefined;
@@ -117,6 +123,8 @@ export const openApiAdapter: DocumentAdapter = {
       if (!isObject(rawItem)) continue;
       const item = (rawItem["$ref"] ? resolve(rawItem) : rawItem) as Record<string, unknown>;
       const sharedParams = Array.isArray(item["parameters"]) ? item["parameters"] : [];
+      // Path-item and operation servers replace the document's (OpenAPI 3.0 and 3.1).
+      const pathServers = serverList(item["servers"]);
       for (const method of METHODS) {
         const op = item[method];
         if (!isObject(op)) continue;
@@ -143,6 +151,9 @@ export const openApiAdapter: DocumentAdapter = {
           } else outputs[code] = isObject(resolved) ? { description: str(resolved["description"], 500) } : null;
         }
         const security = Array.isArray(op["security"]) ? op["security"] : globalSecurity;
+        const opServers = serverList(op["servers"]);
+        const opServerUrls = opServers.length ? concrete(opServers) : pathServers.length ? concrete(pathServers) : serverUrls;
+        const serverSource = opServers.length ? "operation" : pathServers.length ? "path" : defaultServer ? "default" : "document";
         capabilityObservations.push({
           input: observation(
             context,
@@ -170,10 +181,22 @@ export const openApiAdapter: DocumentAdapter = {
               }),
               outputSchema: boundJson(outputs),
               securityRequirements: security ? boundJson(security) : undefined,
-              "auth.required": security ? security.some((s) => isObject(s) && Object.keys(s).length > 0) : false,
+              // No security at either level is the document declaring none.
+              "auth.required": requiresAuth(security) ?? false,
               deprecated: op["deprecated"] === true ? true : undefined,
               protocols: ["openapi", "http"],
-              interfaces: serverUrls.map((u) => ({ protocol: "http", url: u, method: method.toUpperCase(), path })),
+              interfaces: opServerUrls.map((u) => ({ protocol: "http", url: u, method: method.toUpperCase(), path, serverSource })),
+              native: {
+                protocol: "openapi",
+                protocolVersion: oas,
+                kind: "operation",
+                id: key,
+                ...(operationId ? { operationId } : {}),
+                method: method.toUpperCase(),
+                path,
+                ...(context.url ? { document: context.url } : {}),
+                documentVersion: apiVersion,
+              },
             }),
             { protocol: { name: "openapi", version: oas } },
           ),
@@ -200,16 +223,17 @@ export const openApiAdapter: DocumentAdapter = {
         protocols: ["openapi", "http"],
         "openapi.version": oas,
         servers: servers.length ? servers : undefined,
-        interfaces: serverUrls.map((u) => ({ protocol: "http", url: u })),
+        interfaces: serverUrls.map((u) => ({ protocol: "http", url: u, ...(defaultServer ? { serverSource: "default" } : {}) })),
         securitySchemes: securitySchemes ? boundJson(securitySchemes) : undefined,
         securityRequirements: globalSecurity ? boundJson(globalSecurity) : undefined,
-        "auth.required": globalSecurity ? globalSecurity.some((s) => isObject(s) && Object.keys(s).length > 0) : undefined,
+        "auth.required": requiresAuth(globalSecurity),
         contact: info && isObject(info["contact"]) ? boundJson(info["contact"]) : undefined,
         license: info && isObject(info["license"]) ? boundJson(info["license"]) : undefined,
         termsOfService: info ? httpUrl(info["termsOfService"], base) : undefined,
         documentationUrl: externalDocs,
         "openapi.operationCount": total,
         "openapi.operationsIngested": count,
+        native: { protocol: "openapi", protocolVersion: oas, kind: "document", ...(context.url ? { document: context.url } : {}), documentVersion: apiVersion },
       }),
       { relationships, protocol: { name: "openapi", version: oas } },
     );
@@ -218,6 +242,7 @@ export const openApiAdapter: DocumentAdapter = {
       protocol: { name: "openapi", version: oas },
       observations: [{ input: api }, ...capabilityObservations],
       primary: { resourceType: "api", identifiers: [docId] },
+      complete: total <= MAX_OPERATIONS,
       followUps: [],
       findings,
     };

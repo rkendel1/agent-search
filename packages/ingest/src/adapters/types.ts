@@ -55,6 +55,11 @@ export interface AdapterOutput {
   observations: AdapterObservation[];
   /** The resource the document primarily describes, for retrieval/availability evidence. */
   primary?: { resourceType: ResourceType; identifiers: IdentifierInput[] };
+  /**
+   * True only when the document lists every capability its primary resource advertises (not a
+   * page, not cut at a limit). Only then may capabilities missing from it be retired.
+   */
+  complete?: boolean;
   followUps: FollowUp[];
   findings: Finding[];
 }

@@ -257,3 +257,54 @@ test("an MCP tool list attaches to a known server and never creates one", async 
   assert.equal(attached.capabilities.length, 1);
   assert.notEqual(attached.capabilities[0]!.resourceId, server.resourceId, "a tool is its own resource");
 });
+
+// ------------------------------------------------------------------ Slice 6: submitted lists decide what is current
+
+test("a publisher's complete MCP tool list retires a tool it drops; a partial page retires nothing; listing it again reactivates it", async () => {
+  const { publishing, ledger } = stack();
+  const { session, publisher } = await enroll(publishing, "Weather Co");
+  const endpoint = "https://weather.example/mcp";
+  await publishing.submitDocument(session, { adapter: "mcp-server-json", body: JSON.stringify({ name: "io.example/weather", description: "Weather.", version: "1.0.0", remotes: [{ type: "streamable-http", url: endpoint }] }) });
+  const tool = (name: string) => ({ name, description: `${name} tool.`, inputSchema: { type: "object", properties: { city: { type: "string" } } } });
+  const both = await publishing.submitDocument(session, { adapter: "mcp-tools", body: JSON.stringify({ tools: [tool("forecast"), tool("alerts")] }), url: endpoint });
+  const [forecast, alerts] = both.capabilities.map((c) => c.resourceId!);
+  // A page that omits "alerts" is not evidence that it was removed.
+  const page = await publishing.submitDocument(session, { adapter: "mcp-tools", body: JSON.stringify({ tools: [tool("forecast")], nextCursor: "2" }), url: endpoint });
+  assert.equal(page.lifecycle, undefined);
+  assert.equal((await ledger.describe(alerts!, PUBLIC)).resource.status, "active");
+  const serverId = page.resourceId;
+  assert.deepEqual((await ledger.describe(serverId, PUBLIC)).relationships.outgoing.map((r) => r.to).sort(), [forecast, alerts].sort(), "a page does not replace the server's tool set");
+  assert.ok((await ledger.describe(forecast!, PUBLIC)).relationships.outgoing.some((r) => r.kind === "available_through" && r.to === serverId), "a tool on a page points to its server");
+  // A complete list without it is.
+  const one = await publishing.submitDocument(session, { adapter: "mcp-tools", body: JSON.stringify({ tools: [tool("forecast")] }), url: endpoint });
+  assert.deepEqual(one.lifecycle?.retired, [alerts]);
+  const retired = await ledger.history(alerts!, PUBLIC);
+  assert.equal(retired.events.at(-1)!.actor, `publisher:${publisher.id}`);
+  assert.equal((await ledger.describe(forecast!, PUBLIC)).resource.status, "active");
+  const again = await publishing.submitDocument(session, { adapter: "mcp-tools", body: JSON.stringify({ tools: [tool("forecast"), tool("alerts")] }), url: endpoint });
+  assert.deepEqual(again.lifecycle?.reactivated, [alerts]);
+  assert.equal((await ledger.describe(alerts!, PUBLIC)).resource.status, "active");
+  await ledger.close();
+});
+
+test("the crawler never retires a capability a publisher registered", async () => {
+  const { publishing, ledger, services, retriever } = stack();
+  const url = `http://registered-skills.test:${port}/.well-known/agent-card.json`;
+  const { session } = await enroll(publishing, "Example Travel");
+  await publishing.submitDocument(session, { adapter: "a2a-agent-card", body: JSON.stringify(A2A_1_CARD), url });
+  const bookId = (await ledger.findByIdentifier(PUBLIC, "capability", { scheme: "capability-ref", value: `${url}#a2a-skill=book` }))!;
+  assert.ok(await ledger.getRegistration(bookId, PUBLIC), "the submitted skill is registered to its publisher");
+
+  const discovery = new DiscoveryService({ ledger, retriever, services, operator: { principalId: "service:discovery" } });
+  const worker = new DiscoveryWorker(discovery);
+  const seeds = [{ kind: "document" as const, url, adapter: "a2a-agent-card" }];
+  // First crawl: the crawler lists "book" as missing only relative to its own previous view, so
+  // seed its view with the full card, then crawl the reduced one.
+  files.set("registered-skills.test/.well-known/agent-card.json", { type: "application/json", body: JSON.stringify(A2A_1_CARD) });
+  await worker.drain((await discovery.startRun({ seeds, policy: { respectRobots: false } })).id, { pollMs: 20 });
+  files.set("registered-skills.test/.well-known/agent-card.json", { type: "application/json", body: JSON.stringify({ ...A2A_1_CARD, skills: A2A_1_CARD.skills.filter((s) => s.id !== "book") }) });
+  const tasks = await worker.drain((await discovery.startRun({ seeds, policy: { respectRobots: false } })).id, { pollMs: 20 });
+  assert.deepEqual(tasks[0]!.outcome?.lifecycle?.skipped?.map((s) => s.id), [bookId]);
+  assert.equal((await ledger.describe(bookId, PUBLIC)).resource.status, "active", "only its registrant may retire it");
+  await ledger.close();
+});

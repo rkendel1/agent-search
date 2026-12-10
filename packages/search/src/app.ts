@@ -95,6 +95,10 @@ const FILTERS = {
     accepts: strings(),
     returns: strings(),
     capabilityKinds: strings(),
+    providers: strings(),
+    inputFields: strings(),
+    outputFields: strings(),
+    observedSince: { type: "string", maxLength: 40 },
   },
 };
 
@@ -230,7 +234,7 @@ export function createSearchApplication(deps: AppDeps) {
       name: "search.discover",
       version: 1,
       description:
-        "Find resources and capabilities for a stated need. The intent is interpreted deterministically into types, protocols and keywords; no model is used. Each result explains its match field by field (name, description, schema, related) and states its evidence. Capability filters: requiresAuth, effects, accepts, returns, capabilityKinds.",
+        "Find capabilities and resources for a stated need, across AppPort, A2A, MCP and OpenAPI. The intent is read deterministically (no model). Each result keeps its native protocol, version and id, explains its match field by field and states its evidence and staleness. Filters include protocols, capabilityKinds, requiresAuth, effects, accepts, returns, providers, inputFields, outputFields and observedSince.",
       effect: "observation",
       authorization: ["search.read"],
       input: obj({ intent: { type: "string", minLength: 1, maxLength: 512 }, types: strings(), filters: FILTERS, limit: { type: "integer", minimum: 1, maximum: 50 }, cursor: { type: "string", maxLength: 2000 } }, ["intent"]),
@@ -254,7 +258,7 @@ export function createSearchApplication(deps: AppDeps) {
       name: "search.capability",
       version: 1,
       description:
-        "One capability, normalized: what it does (publisher text), who exposes it, its stated contract with the source of each fact, requirements, what was and was not checked, its history (asOf for a past state) and how to continue through its own protocol. Read-only: Search never contacts or invokes the capability and grants no authority.",
+        "One capability, normalized: what it does (publisher text), who exposes it, its native identity (protocol, version, id, document), its stated contract with the source of each fact, conflicts between sources and contract history, requirements, what was and was not checked, what is unknown or stale, its lifecycle history (asOf for a past state) and its native integration path (AppPort, A2A, MCP or OpenAPI). Read-only: Search never contacts or invokes the capability and grants no authority.",
       effect: "observation",
       authorization: ["search.read"],
       input: obj({ id: { type: "string", minLength: 1, maxLength: 200 }, asOf: { type: "string", maxLength: 40 } }, ["id"]),

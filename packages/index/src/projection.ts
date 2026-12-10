@@ -4,7 +4,7 @@ import { VERIFICATION_DIMENSIONS, VERIFICATION_LABELS, visibilityOfScope } from 
 import { termFrequencies } from "./text.js";
 
 /** Bump when the projection or the analyzer changes: the index must then be rebuilt. */
-export const INDEX_FORMAT = 2;
+export const INDEX_FORMAT = 3;
 
 /** Identifier schemes in the order that best gives a resource's primary URL. */
 const URL_SCHEMES = ["a2a-agent-card", "openapi-document", "appport-origin", "mcp-endpoint", "api-endpoint", "url", "capability-ref"];
@@ -20,6 +20,50 @@ export interface SchemaField {
 }
 
 /**
+ * A resource's identity in its own protocol: which protocol and version define it, its id there,
+ * and the document that states it. A projection of the `native` statement the adapter recorded;
+ * the native contract itself stays in the ledger, unchanged.
+ */
+export interface NativeIdentity {
+  protocol: string;
+  protocolVersion?: string;
+  /** a2a: skill or agent-card. mcp: tool or server. openapi: operation or document. appport: capability or application. */
+  kind?: string;
+  /** The id in the protocol: A2A skill id, MCP tool name, OpenAPI operationId (or "METHOD path"), AppPort capability name. */
+  id?: string;
+  /** AppPort capability version. */
+  version?: string | number;
+  method?: string;
+  path?: string;
+  /** The document that states it: Agent Card URL, MCP endpoint (tools/list), OpenAPI document URL, AppPort well-known URL. */
+  document?: string;
+  /** The version the document itself states (card version, info.version, application version). */
+  documentVersion?: string;
+  /** Present only where AppPort verified it. */
+  contractDigest?: string;
+}
+
+const NATIVE_KEYS = ["protocol", "protocolVersion", "kind", "id", "method", "path", "document", "documentVersion", "contractDigest"] as const;
+
+/** The native identity a resource states, or, for records made before it was stated, what its claims imply. */
+export function nativeIdentity(d: Record<string, unknown>): NativeIdentity | undefined {
+  const n = d["native"];
+  if (isObj(n) && typeof n["protocol"] === "string") {
+    const out: Record<string, unknown> = {};
+    for (const k of NATIVE_KEYS) if (typeof n[k] === "string") out[k] = (n[k] as string).slice(0, 2000);
+    if (typeof n["version"] === "number" || typeof n["version"] === "string") out["version"] = n["version"];
+    return out as unknown as NativeIdentity;
+  }
+  const kind = str(d["capability.kind"], 100);
+  const appport = isObj(d["appport.capability"]) ? d["appport.capability"] : undefined;
+  if (kind === "appport-capability" && appport) return { protocol: "appport", protocolVersion: "1", kind: "capability", ...(str(appport["name"]) ? { id: str(appport["name"])! } : {}), ...(typeof appport["version"] === "number" ? { version: appport["version"] } : {}) };
+  if (kind === "mcp-tool" && str(d["mcp.tool"])) return { protocol: "mcp", kind: "tool", id: str(d["mcp.tool"])! };
+  if (kind === "a2a-skill" && str(d["a2a.skill.id"])) return { protocol: "a2a", kind: "skill", id: str(d["a2a.skill.id"])! };
+  if (kind === "openapi-operation") return { protocol: "openapi", kind: "operation", ...(str(d["openapi.operationId"]) ? { id: str(d["openapi.operationId"])! } : {}), ...(str(d["http.method"]) ? { method: str(d["http.method"])! } : {}), ...(str(d["http.path"]) ? { path: str(d["http.path"])! } : {}) };
+  return undefined;
+}
+
+/**
  * What a capability needs and offers, projected from its claims. Only stated facts:
  * `authRequired` is absent when no source said, which is not "public".
  */
@@ -29,6 +73,8 @@ export interface CapabilityFacet {
   name?: string;
   version?: string | number;
   inputs: SchemaField[];
+  /** Top-level fields of the output: the JSON Schema's, or for OpenAPI the first 2xx JSON response's (array items' for a list). */
+  outputs: SchemaField[];
   hasInputSchema: boolean;
   hasOutputSchema: boolean;
   authRequired?: boolean;
@@ -70,6 +116,7 @@ export interface IndexDoc {
    */
   labelExpiry: Record<string, string | null>;
   capability?: CapabilityFacet;
+  native?: NativeIdentity;
   availability: string;
   publisherClaimed: boolean;
   lastObservedAt?: string;
@@ -120,6 +167,24 @@ function mediaTypes(d: Record<string, unknown>): { accepts: string[]; returns: s
   return { accepts: [...accepts].slice(0, 20), returns: [...returns].slice(0, 20) };
 }
 
+/** The fields of an output schema as stated. An array's items are a list of those fields. */
+export function outputFields(d: Record<string, unknown>): SchemaField[] {
+  let schema: unknown = d["outputSchema"];
+  if (d["capability.kind"] === "openapi-operation" && isObj(schema)) {
+    const ok = Object.keys(schema).filter((c) => /^2\d\d$/.test(c)).sort()[0];
+    const content = ok && isObj(schema[ok]) ? (schema[ok] as Record<string, unknown>) : undefined;
+    const json = content ? Object.keys(content).find((m) => m === "application/json" || m.endsWith("+json")) : undefined;
+    schema = json ? content![json] : undefined;
+  }
+  if (isObj(schema) && schema["type"] === "array" && isObj(schema["items"])) schema = schema["items"];
+  // allOf of objects (OpenAPI composition) contributes every member's fields.
+  if (isObj(schema) && Array.isArray(schema["allOf"])) {
+    const seen = new Set<string>();
+    return schema["allOf"].flatMap((m) => schemaFields(m)).filter((f) => !seen.has(f.name) && seen.add(f.name));
+  }
+  return schemaFields(schema);
+}
+
 export function capabilityFacet(d: Record<string, unknown>): CapabilityFacet {
   const appport = isObj(d["appport.capability"]) ? d["appport.capability"] : undefined;
   const name = str(appport?.["name"], 200) ?? str(d["mcp.tool"], 200) ?? str(d["openapi.operationId"], 200) ?? str(d["a2a.skill.id"], 200);
@@ -130,6 +195,7 @@ export function capabilityFacet(d: Record<string, unknown>): CapabilityFacet {
     ...(name ? { name } : {}),
     ...(version !== undefined ? { version } : {}),
     inputs: schemaFields(d["inputSchema"]),
+    outputs: d["capability.kind"] === "openapi-operation" || isObj(d["outputSchema"]) ? outputFields(d) : [],
     hasInputSchema: isObj(d["inputSchema"]),
     hasOutputSchema: isObj(d["outputSchema"]),
     ...(typeof d["auth.required"] === "boolean" ? { authRequired: d["auth.required"] } : {}),
@@ -186,13 +252,18 @@ export async function projectResource(ledger: ResourceLedger, resourceId: string
     return out;
   };
   const capabilities = (await related(view.relationships.outgoing.filter((r) => r.kind === "implements" || r.kind === "exposes").map((r) => r.to))).map(({ id, title }) => ({ id, title }));
-  const providers = await related(view.relationships.incoming.filter((r) => r.kind === "implements" || r.kind === "exposes").map((r) => r.from));
+  // Who provides a capability: whoever exposes or implements it, and what it is available through.
+  const providers = await related([
+    ...view.relationships.incoming.filter((r) => r.kind === "implements" || r.kind === "exposes").map((r) => r.from),
+    ...view.relationships.outgoing.filter((r) => r.kind === "available_through").map((r) => r.to),
+  ]);
 
   const claims = Object.values(view.claims).flat();
   const sourceKinds = [...new Set(claims.map((c) => c.source.kind))].sort();
   const retrievalMethods = [...new Set(claims.map((c) => methodOf(c.source)))].sort();
 
   const capability = view.resource.type === "capability" ? capabilityFacet(d) : undefined;
+  const native = nativeIdentity(d);
   const labelExpiry: Record<string, string | null> = {};
   for (const dim of VERIFICATION_DIMENSIONS) {
     const verified = Object.values(view.evidence.dimensions[dim].targets).filter((t) => t.state === "verified");
@@ -211,6 +282,7 @@ export async function projectResource(ledger: ResourceLedger, resourceId: string
     { text: capability ? capability.inputs.map((f) => `${f.name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ")} ${f.description ?? ""}`).join(" ") : "", weight: 0.75 },
     { text: capability ? [...capability.accepts, ...capability.returns].join(" ") : "", weight: 1 },
     { text: capability?.name ? capability.name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[._-]/g, " ") : "", weight: 2 },
+    { text: capability ? capability.outputs.map((f) => `${f.name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ")} ${f.description ?? ""}`).join(" ") : "", weight: 0.5 },
   ]);
 
   const body: Omit<IndexDoc, "hash"> = {
@@ -232,6 +304,7 @@ export async function projectResource(ledger: ResourceLedger, resourceId: string
     labels: view.evidence.labels,
     labelExpiry,
     ...(capability ? { capability } : {}),
+    ...(native ? { native } : {}),
     availability: view.evidence.availability,
     publisherClaimed: view.evidence.declaredBy.some((k) => k.startsWith("publisher:")),
     ...(view.lastObservedAt ? { lastObservedAt: view.lastObservedAt } : {}),

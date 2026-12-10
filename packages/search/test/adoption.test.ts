@@ -416,7 +416,9 @@ test("acceptance 4-6, 9: other protocols keep provider and capability apart, and
   assert.equal((exp.requirements.authentication as { value: unknown }).value, true);
   assert.equal(exp.contract.outputSchema === null || typeof exp.contract.outputSchema === "object", true);
   assert.equal(exp.next.via, "openapi");
-  assert.equal(exp.next.available, false, "Search offers no OpenAPI invocation path");
+  // Search describes the native path; it never takes it.
+  assert.equal(exp.next.path, "native");
+  assert.equal(exp.next.searchConnects, false, "Search offers no OpenAPI invocation path");
 
   const skills = await until(async () => {
     const o = await reader.discover({ intent: "reconcile bank statement", types: ["capability"], limit: 20 });

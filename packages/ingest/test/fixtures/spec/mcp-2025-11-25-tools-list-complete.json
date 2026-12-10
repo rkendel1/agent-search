@@ -1,0 +1,72 @@
+{
+  "tools": [
+    {
+      "name": "get_weather",
+      "title": "Weather Information Provider",
+      "description": "Get current weather information for a location",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "location": {
+            "type": "string",
+            "description": "City name or zip code"
+          }
+        },
+        "required": [
+          "location"
+        ]
+      },
+      "icons": [
+        {
+          "src": "https://example.com/weather-icon.png",
+          "mimeType": "image/png",
+          "sizes": [
+            "48x48"
+          ]
+        }
+      ],
+      "execution": {
+        "taskSupport": "optional"
+      }
+    },
+    {
+      "name": "get_weather_data",
+      "title": "Weather Data Retriever",
+      "description": "Get current weather data for a location",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "location": {
+            "type": "string",
+            "description": "City name or zip code"
+          }
+        },
+        "required": [
+          "location"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "temperature": {
+            "type": "number",
+            "description": "Temperature in celsius"
+          },
+          "conditions": {
+            "type": "string",
+            "description": "Weather conditions description"
+          },
+          "humidity": {
+            "type": "number",
+            "description": "Humidity percentage"
+          }
+        },
+        "required": [
+          "temperature",
+          "conditions",
+          "humidity"
+        ]
+      }
+    }
+  ]
+}

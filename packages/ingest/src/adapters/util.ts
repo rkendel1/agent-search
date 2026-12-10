@@ -114,3 +114,16 @@ export function boundJson(value: unknown, maxChars = 20_000, maxDepth = 12): unk
   const text = JSON.stringify(pruned);
   return text && text.length > maxChars ? { truncated: true, chars: text.length } : pruned;
 }
+
+/**
+ * Whether a security requirement list (OpenAPI, A2A 0.3 `security`, A2A 1.0 `securityRequirements`)
+ * requires authentication. The list holds alternatives: true when every alternative names a scheme,
+ * false when the list is empty or some alternative is empty (anonymous access is one of the
+ * options), undefined when there is no list.
+ */
+export function requiresAuth(requirements: unknown): boolean | undefined {
+  if (!Array.isArray(requirements)) return undefined;
+  if (requirements.length === 0) return false;
+  const named = (r: unknown) => isObject(r) && Object.keys(isObject(r["schemes"]) ? r["schemes"] : r).length > 0;
+  return requirements.every(named);
+}

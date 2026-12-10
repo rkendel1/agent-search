@@ -51,7 +51,16 @@ test("live: a public OpenAPI 3 document becomes an API with operation capabiliti
   const api = await ledger.findByIdentifier(PUBLIC, "api", { scheme: "openapi-document", value: url });
   assert.ok(api);
   const view = await ledger.describe(api!, PUBLIC);
-  assert.ok(view.relationships.outgoing.filter((r) => r.kind === "exposes").length >= 5, "operations became capabilities");
+  const ops = view.relationships.outgoing.filter((r) => r.kind === "exposes");
+  assert.ok(ops.length >= 5, "operations became capabilities");
+  // Slice 6: each operation keeps its native OpenAPI identity and its source document.
+  const op = await ledger.describe(ops[0]!.to, PUBLIC);
+  const native = op.display["native"] as { protocol: string; method: string; path: string; document: string; protocolVersion: string };
+  console.log("native", JSON.stringify(native));
+  assert.equal(native.protocol, "openapi");
+  assert.equal(native.document, url);
+  assert.match(native.protocolVersion, /^3\./);
+  assert.ok(native.method && native.path.startsWith("/"));
   await ledger.close();
 });
 

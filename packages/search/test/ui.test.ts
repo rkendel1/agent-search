@@ -273,6 +273,13 @@ test("capability mode: intent discovery, the five steps, and Connect/Use only wh
   assert.deepEqual(a2a.map((s) => s.off), [false, false, true, true, true]);
   assert.equal(a2a[2]!.code + a2a[4]!.code, 0, "no connection or invocation code for a path that does not exist");
   assert.match(a2a[2]!.text ?? "", /Not available through AppPort/);
+  // The native A2A path is described, never performed: no buttons, and it says Search has not connected.
+  assert.match(a2a[2]!.text ?? "", /Native A2A path — Search has not connected/);
+  assert.match(a2a[2]!.text ?? "", /Use an A2A client/);
+  assert.match(a2a[3]!.text ?? "", /Authentication required \(as stated\)/);
+  assert.match(a2a[4]!.text ?? "", /Search never invokes/);
+  assert.equal(await page.$$eval(".aps li:first-child .aps-panel button", (xs) => xs.length), 0, "nothing to press");
+  assert.match((await page.textContent(".aps li:first-child .aps-panel")) ?? "", /Native identity: A2A 1\.0 · skill · id main/);
   assert.deepEqual(errors, []);
   await page.close();
 });

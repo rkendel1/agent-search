@@ -394,3 +394,80 @@ test("a browser-rendered page is recorded with browser-html provenance, idempote
   assert.deepEqual(view.claims.name!.map((c) => c.source.adapter), ["browser-html"]);
   assert.equal((await ledger.history(first.resourceIds[0]!, { scopes: [{ scope: "public" }] })).observations.length, 1);
 });
+
+// ------------------------------------------------------------------ Slice 6: what a document advertises is current
+
+test("a skill dropped from an Agent Card is retired with its history; it is reactivated when the card lists it again", async () => {
+  const host = "lifecycle.test";
+  const card = { ...A2A_1_CARD, skills: [...A2A_1_CARD.skills] };
+  routes.set(`${host}/.well-known/agent-card.json`, { body: card });
+  const { ledger, service, worker } = setup();
+  const seed: Seed = { kind: "document", url: cardUrl(host), adapter: "a2a-agent-card" };
+  await run(service, worker, [seed]);
+  const agentId = (await ledger.findByIdentifier(PUBLIC, "agent", { scheme: "a2a-agent-card", value: cardUrl(host) }))!;
+  const bookId = (await ledger.findByIdentifier(PUBLIC, "capability", { scheme: "capability-ref", value: `${cardUrl(host)}#a2a-skill=book` }))!;
+  assert.ok(agentId && bookId);
+
+  // Repeating the same card changes nothing: duplicate ingestion is idempotent.
+  const again = await run(service, worker, [seed]);
+  assert.equal(again.tasks[0]!.outcome?.lifecycle, undefined);
+  assert.equal((await ledger.describe(bookId, PUBLIC)).resource.status, "active");
+
+  // The card drops "book".
+  routes.set(`${host}/.well-known/agent-card.json`, { body: { ...card, skills: card.skills.filter((s) => s.id !== "book") } });
+  const dropped = await run(service, worker, [seed]);
+  assert.deepEqual(dropped.tasks[0]!.outcome?.lifecycle?.retired, [bookId]);
+  const book = await ledger.describe(bookId, PUBLIC);
+  assert.equal(book.resource.status, "retired");
+  assert.deepEqual(book.relationships.incoming, [], "the agent no longer counts as its provider");
+  assert.ok(!(await ledger.describe(agentId, PUBLIC)).relationships.outgoing.some((r) => r.to === bookId));
+  const { events, observations } = await ledger.history(bookId, PUBLIC);
+  assert.match(events.at(-1)!.reason!, /^document: no longer listed in http:\/\/lifecycle\.test:\d+\/\.well-known\/agent-card\.json/);
+  assert.equal(events.at(-1)!.actor, "crawler:appport-search");
+  assert.ok(observations.length >= 1, "its observations are kept");
+  // Point in time: before the drop, the agent provided it.
+  const past = await ledger.describe(bookId, PUBLIC, { at: observations[0]!.observedAt });
+  assert.ok(past.relationships.incoming.some((r) => r.from === agentId));
+
+  // The card lists it again.
+  routes.set(`${host}/.well-known/agent-card.json`, { body: card });
+  const back = await run(service, worker, [seed]);
+  assert.deepEqual(back.tasks[0]!.outcome?.lifecycle?.reactivated, [bookId]);
+  assert.equal((await ledger.describe(bookId, PUBLIC)).resource.status, "active");
+  assert.deepEqual((await ledger.history(bookId, PUBLIC)).events.map((e) => e.kind), ["created", "retired", "reactivated"]);
+  await ledger.close();
+});
+
+test("an operator's retirement is never undone by a document listing the capability again", async () => {
+  const host = "operator-retire.test";
+  routes.set(`${host}/.well-known/agent-card.json`, { body: A2A_1_CARD });
+  const { ledger, service, worker } = setup();
+  const seed: Seed = { kind: "document", url: cardUrl(host), adapter: "a2a-agent-card" };
+  await run(service, worker, [seed]);
+  const id = (await ledger.findByIdentifier(PUBLIC, "capability", { scheme: "capability-ref", value: `${cardUrl(host)}#a2a-skill=research` }))!;
+  await ledger.retire(id, PUBLIC, "operator:search-admin", "reported as misleading");
+  routes.set(`${host}/.well-known/agent-card.json`, { body: { ...A2A_1_CARD, version: "9.9.9" } });
+  await run(service, worker, [seed]);
+  assert.equal((await ledger.describe(id, PUBLIC)).resource.status, "retired");
+  await ledger.close();
+});
+
+test("an OpenAPI operation removed from its document is retired; the other operations stay active", async () => {
+  const host = "ops.test";
+  const doc = { ...OPENAPI_31, servers: [{ url: `${origin(host)}/v1` }] };
+  routes.set(`${host}/openapi.json`, { body: doc });
+  const { ledger, service, worker } = setup();
+  const seed: Seed = { kind: "document", url: `${origin(host)}/openapi.json`, adapter: "openapi" };
+  await run(service, worker, [seed]);
+  const apiId = (await ledger.findByIdentifier(PUBLIC, "api", { scheme: "openapi-document", value: `${origin(host)}/openapi.json` }))!;
+  const before = (await ledger.describe(apiId, PUBLIC)).relationships.outgoing.map((r) => r.to);
+  assert.ok(before.length >= 2);
+  const paths: Record<string, unknown> = { ...doc.paths };
+  delete paths[Object.keys(paths)[0]!];
+  routes.set(`${host}/openapi.json`, { body: { ...doc, paths } });
+  const r = await run(service, worker, [seed]);
+  const retired = r.tasks[0]!.outcome?.lifecycle?.retired ?? [];
+  assert.ok(retired.length >= 1);
+  for (const id of before) assert.equal((await ledger.describe(id, PUBLIC)).resource.status, retired.includes(id) ? "retired" : "active");
+  await ledger.close();
+});

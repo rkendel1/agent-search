@@ -2,8 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServices, type JobService } from "@appport/services";
 import { LedgerError, scopeKeyOf, type IdentifierInput, type Network, type ObservationInput, type ResourceLedger, type ResourceType, type Viewer, type Visibility } from "@appport/search-core";
 import { isRetryable, type Retriever, type RetrievalFailure, type RetrievalResult } from "@appport/search-retrieval";
-import { DOCUMENT_ADAPTERS, appportCapabilityRef, appportFromDiscovery, htmlAdapter, discoverAppPort, type AdapterOutput, type AppPortVerification, type DocumentContext, type Finding, type FollowUpRule } from "./adapters/index.js";
+import { APPPORT_ADAPTER, DOCUMENT_ADAPTERS, appportCapabilityRef, appportFromDiscovery, htmlAdapter, discoverAppPort, type AdapterOutput, type AppPortVerification, type DocumentContext, type Finding, type FollowUpRule } from "./adapters/index.js";
 import { isAllowed, parseRobots, type RobotsPolicy } from "./robots.js";
+import { advertisedBy, reconcileAdvertised, type ReconcileResult } from "./reconcile.js";
 
 /**
  * The discovery pipeline.
@@ -96,6 +97,8 @@ export interface TaskOutcome {
   followUps?: { rule: string; url: string; accepted: boolean; reason?: string }[];
   error?: { category: string; message: string; status?: number; retryable: boolean };
   contentRef?: string;
+  /** Capabilities retired or reactivated because a complete document stopped or resumed listing them. */
+  lifecycle?: ReconcileResult;
 }
 
 export interface RetrievalSummary {
@@ -624,6 +627,11 @@ export class DiscoveryService {
       );
       return;
     }
+    // A complete document decides which capabilities its source currently advertises. AppPort has
+    // its own rule (#reconcileAppPortCapabilities), keyed to the verified manifest.
+    const reconcile = output.status === "parsed" && output.complete === true && output.primary && adapter.id !== APPPORT_ADAPTER.id && output.observations[0];
+    const sourceKey = reconcile ? `${output.observations[0]!.input.source.kind}:${output.observations[0]!.input.source.id}` : "";
+    const before = reconcile ? (await advertisedBy(this.ledger, viewer, output.primary!, sourceKey)).ids : new Set<string>();
     for (const [i, obs] of output.observations.entries()) {
       try {
         const res = await this.ledger.observe({ ...obs.input, idempotencyKey: `${task.id}:${i}` }, obs.requireExisting ? { requireExisting: true } : {});
@@ -638,6 +646,9 @@ export class DiscoveryService {
         throw error;
       }
     }
+    const lifecycle = reconcile
+      ? await reconcileAdvertised({ ledger: this.ledger, viewer, target: output.primary!, sourceKey, before, actor: sourceKey, document: task.url, at: r.completedAt })
+      : undefined;
     for (const [i, v] of (output.verifications ?? []).entries()) {
       const id = await this.ledger.findByIdentifier(viewer, v.resourceType, v.identifiers[0]!);
       if (id) await this.ledger.recordVerification({ ...v.record, resourceId: id }, viewer, { idempotencyKey: `${task.id}:v${i}` });
@@ -696,6 +707,7 @@ export class DiscoveryService {
         observationIds,
         resourceIds: [...resourceIds],
         ...(conflicts ? { conflicts } : {}),
+        ...(lifecycle && (lifecycle.retired.length || lifecycle.reactivated.length || lifecycle.skipped.length) ? { lifecycle } : {}),
         followUps,
         ...(contentRef ? { contentRef } : {}),
       },
@@ -733,7 +745,7 @@ export class DiscoveryService {
     // What this origin published before this discovery, read before recording it.
     const before = result.state === "malformed" ? [] : await this.#publishedCapabilities(viewer, result.origin);
     const okRetrieval = (retrievals.find((x) => x.ok) ?? first) as RetrievalResult & { ok: true };
-    await this.#recordOutput(task, run, viewer, output, { ...okRetrieval, ok: true } as never, { id: "appport-discovery", version: "0.1.0" }, undefined, await this.#cacheEntry(run, task.url), info, retrievals);
+    await this.#recordOutput(task, run, viewer, output, { ...okRetrieval, ok: true } as never, APPPORT_ADAPTER, undefined, await this.#cacheEntry(run, task.url), info, retrievals);
     if (result.state !== "malformed" && result.origin) await this.#reconcileAppPortCapabilities(viewer, result, before, context.observedAt);
   }
 

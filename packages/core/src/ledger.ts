@@ -186,6 +186,36 @@ export class ResourceLedger {
           : createFeltDB({ namespace, path: options.path ?? "./.feltdb/appport-search" });
       this.#owned = true;
     }
+    this.#declareIndexes();
+  }
+
+  /**
+   * Hash indexes on the fields every resource read filters by. Without them each read scans
+   * its whole collection, so projecting N resources costs O(N^2). An index is a projection
+   * FeltDB maintains from the same records: results are identical, only the plan changes.
+   * Declaring one that exists (another ledger on the same store) is a no-op.
+   */
+  #declareIndexes(): void {
+    const declare: [string, string][] = [
+      [C.identifiers, "resourceId"],
+      [C.weak, "key"],
+      [C.observations, "resourceId"],
+      [C.statements, "resourceId"],
+      [C.relationships, "from"],
+      [C.relationships, "to"],
+      [C.verifications, "resourceId"],
+      [C.events, "resourceId"],
+    ];
+    for (const [collection, field] of declare) {
+      const c = (this.db as unknown as { collection(name: string): { createIndex?(config: { name: string; type: "hash"; field: string }): void; listIndexes?(): { name: string }[] } }).collection(collection);
+      const name = `${collection}_${field}`;
+      try {
+        if (c.listIndexes?.().some((i) => i.name === name)) continue;
+        c.createIndex?.({ name, type: "hash", field });
+      } catch (error) {
+        if (!/exist/i.test((error as Error).message)) throw error;
+      }
+    }
   }
 
   async close(): Promise<void> {
@@ -611,7 +641,9 @@ export class ResourceLedger {
 
     writes.push((tx) => tx.collection(C.observations).set(observationId, observation, { requireAbsent: true } as never));
     if (resourceId) {
-      const change = this.#change("observed", scopeKey, [resourceId, ...result.relationships.map((r) => r.to)], observationId);
+      // Targets this source pointed at before: an edge it no longer asserts changes them too.
+      const earlier = (await this.#queryAll<RelationshipRecord>(C.relationships, [{ field: "from", in: [resourceId] }, { field: "scopeKey", eq: scopeKey }])).filter((r) => r.sourceKey === sourceKey).map((r) => r.to);
+      const change = this.#change("observed", scopeKey, [resourceId, ...result.relationships.map((r) => r.to), ...earlier], observationId);
       writes.push((tx) => tx.collection(C.changes).set(change.id, change, { requireAbsent: true } as never));
     }
 
@@ -823,9 +855,17 @@ export class ResourceLedger {
   async describe(resourceId: string, viewer: Viewer, options: { at?: string } = {}): Promise<ResourceView> {
     if (options.at) assertIso(options.at, "at");
     const asOf = options.at ?? this.#now().toISOString();
-    const { resource, resolvedFrom } = await this.#visibleResource(resourceId, viewer);
-    const ids = [resource.id, ...resource.aliases];
-    const scope: Where = { field: "scopeKey", eq: resource.scopeKey };
+    const { resource: live, resolvedFrom } = await this.#visibleResource(resourceId, viewer);
+    const ids = [live.id, ...live.aliases];
+    const scope: Where = { field: "scopeKey", eq: live.scopeKey };
+    // A past view states the status the resource had then: the target of its last
+    // lifecycle event at or before that time. The present view uses the stored status.
+    let resource = live;
+    if (options.at) {
+      const events = await this.#queryAll<LifecycleEvent>(C.events, [{ field: "resourceId", eq: live.id }, scope]);
+      const last = events.filter((e) => e.at <= asOf).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)).at(-1);
+      if (last && last.to !== live.status) resource = { ...live, status: last.to as typeof live.status };
+    }
 
     const [identifiers, statements, outgoing, incoming, verifications, observations] = await Promise.all([
       this.#queryAll<IdentifierRecord>(C.identifiers, [{ field: "resourceId", in: [resource.id] }, scope]),
@@ -890,8 +930,19 @@ export class ResourceLedger {
       if (own && !currentObservationIds.has(own.id)) continue;
       currentOutgoing.set(`${r.kind}\u0000${r.to}\u0000${r.sourceKey}`, r);
     }
+    // Incoming edges follow the same rule, read from the asserting resource's side: an edge is
+    // current only while it came from that source's latest observation of the asserting resource.
+    const fromIds = [...new Set(incoming.filter(rel).map((r) => r.from))];
+    const fromObservations = fromIds.length ? await this.#queryAll<ObservationRecord>(C.observations, [{ field: "resourceId", in: fromIds }, scope]) : [];
+    const latestFrom = new Map<string, ObservationRecord>();
+    for (const o of fromObservations.filter(inTime).sort(byObserved)) latestFrom.set(`${o.resourceId}\u0000${sourceKeyOf(o.source)}\u0000${o.source.adapter ?? ""}`, o);
+    const currentFromIds = new Set([...latestFrom.values()].map((o) => o.id));
+    const fromObservationIds = new Set(fromObservations.map((o) => o.id));
     const currentIncoming = new Map<string, RelationshipRecord>();
-    for (const r of incoming.filter(rel).sort(byObserved)) currentIncoming.set(`${r.kind}\u0000${r.from}\u0000${r.sourceKey}`, r);
+    for (const r of incoming.filter(rel).sort(byObserved)) {
+      if (fromObservationIds.has(r.observationId) && !currentFromIds.has(r.observationId)) continue;
+      currentIncoming.set(`${r.kind}\u0000${r.from}\u0000${r.sourceKey}`, r);
+    }
     return {
       resource: strip(resource)!,
       ...(lastObservedAt ? { lastObservedAt } : {}),
