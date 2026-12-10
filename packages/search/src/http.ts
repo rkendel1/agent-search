@@ -208,9 +208,17 @@ export async function startHttp(rt: SearchRuntime, options: { port?: number; hos
     workerStatus: () => rt.workerStatus(),
     log: rt.log,
   });
+  const operatorPageToken = randomUUID();
   const appport = createAppPortServer({
     application: app as never,
-    authenticate: (request: { headers?: Readonly<Record<string, string | undefined>>; origin?: string }) => identify(rt.keys, principals, request),
+    // The operator-page marker is honoured only when REST set it, proven by this process's random
+    // token: a client sending the header itself (on REST or on the AppPort binding) gets nothing.
+    authenticate: (request: { headers?: Readonly<Record<string, string | undefined>>; origin?: string }) => {
+      const headers = { ...(request.headers ?? {}) };
+      const marked = headers[OPERATOR_PAGE_HEADER] === operatorPageToken;
+      delete headers[OPERATOR_PAGE_HEADER];
+      return identify(rt.keys, principals, { ...request, headers: marked ? { ...headers, [OPERATOR_PAGE_HEADER]: "1" } : headers });
+    },
     publication: {
       public: true,
       applicationDescription: true,
@@ -305,7 +313,7 @@ export async function startHttp(rt: SearchRuntime, options: { port?: number; hos
           }
         }
       }
-      const identity = await appport.identify({ transport: "http", headers: { ...headerRecord(req), ...(route.operatorPage ? { [OPERATOR_PAGE_HEADER]: "1" } : {}) }, ...(req.headers.origin ? { origin: req.headers.origin } : {}) });
+      const identity = await appport.identify({ transport: "http", headers: { ...headerRecord(req), ...(route.operatorPage ? { [OPERATOR_PAGE_HEADER]: operatorPageToken } : {}) }, ...(req.headers.origin ? { origin: req.headers.origin } : {}) });
       const response = (await appport.handleUnary(
         { protocol: "appport/1", type: "request", requestId: `rest_${randomUUID()}`, capability: { name: route.capability, version: 1 }, input: route.input(match, url, body) },
         { identity, transport: "http" },

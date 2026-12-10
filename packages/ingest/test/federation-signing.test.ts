@@ -470,7 +470,7 @@ test("remove and re-add: the same peer record, imports and history; withheld imp
   assert.ok((await importFor(b, p.id, "one"))!.localHold, "imports stay withheld until trust is re-established");
 });
 
-test("legacy: a version-1 peer is refused by default, quarantined or permitted explicitly; a later signed copy of the same revision upgrades it", async () => {
+test("legacy: a version-1 peer is refused by default, quarantined (held for review) or permitted explicitly; a later signed copy of the same revision upgrades it", async () => {
   const a = await peerA();
   const b = receiver();
   const p = await addA(b, a);
@@ -478,8 +478,14 @@ test("legacy: a version-1 peer is refused by default, quarantined or permitted e
   serve(a, [[r]], { versions: [1], omitIdentity: true });
   assert.equal((await b.fed.sync(p.id)).error?.state, "unsigned-peer");
   await b.fed.updatePeer(p.id, { policy: { legacyUnsigned: "quarantine" } }, "op");
-  assert.equal((await b.fed.sync(p.id)).counts.applied, 1);
-  const imp = await importFor(b, p.id, "old");
+  // Quarantine holds unsigned records for review even under an automatic policy; nothing reaches the ledger unseen.
+  const q = await b.fed.sync(p.id);
+  assert.equal(q.counts.applied, 0);
+  assert.equal(q.counts.held, 1);
+  const held = await importFor(b, p.id, "old");
+  assert.equal(held!.resourceId, undefined, "a quarantined record is held out of the ledger");
+  const imp = await b.fed.review(held!.id, "approve", "op");
+  assert.ok(imp.resourceId, "the operator's approval applies it");
   assert.equal(imp!.legacy!.policy, "quarantine");
   assert.equal(classifySignature(imp!.signature, []), "legacy-unsigned");
   const policy = await b.fed.readerPolicy();
